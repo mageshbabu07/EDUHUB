@@ -1,0 +1,6 @@
+{
+  "name": "EduHub",
+  "description": "Your App. Your learning. In OneHUB — College Teacher–Student Learning Management Platform with AI Tutor and Deep Research.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
