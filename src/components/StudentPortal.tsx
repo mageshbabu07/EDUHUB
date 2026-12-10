@@ -44,8 +44,19 @@ interface StudentPortalProps {
 type StudentTab = 'subjects' | 'assignments' | 'announcements' | 'quizzes' | 'profile';
 
 export function StudentPortal({ onNavigate }: StudentPortalProps) {
-  const { authReady, firebaseUser, studentRecord, effectiveRole, effectiveStatus, logout } =
-    useAuth();
+  const {
+    authReady,
+    profileLoading,
+    firebaseUser,
+    studentRecord,
+    userDevice,
+    activeSession,
+    deviceBindingError,
+    sessionTerminatedReason,
+    effectiveRole,
+    effectiveStatus,
+    logout,
+  } = useAuth();
 
   const [tab, setTab] = useState<StudentTab>('subjects');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -160,7 +171,7 @@ export function StudentPortal({ onNavigate }: StudentPortalProps) {
     }
   };
 
-  if (!authReady) {
+  if (!authReady || profileLoading) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
         <p className="text-sm text-slate-600">Loading Student Portal...</p>
@@ -177,26 +188,28 @@ export function StudentPortal({ onNavigate }: StudentPortalProps) {
             Student Verification Required
           </h1>
           <p className="mt-2 text-sm text-slate-600">
-            {firebaseUser
-              ? effectiveStatus === 'pending'
-                ? 'Your student registration is currently awaiting College Admin verification against the institutional roster.'
-                : `Signed in as ${firebaseUser.email}. Complete student roster verification to unlock your courses and materials.`
-              : 'Please sign in or register with your college register number.'}
+            {deviceBindingError ||
+              sessionTerminatedReason ||
+              (firebaseUser
+                ? effectiveStatus === 'pending'
+                  ? 'Your student registration is currently awaiting verification by your allocated Teacher or College Admin.'
+                  : `Signed in as ${firebaseUser.email}. Complete student verification to unlock your courses and materials.`
+                : 'Please sign in or register with your college register number.')}
           </p>
           <div className="mt-5 flex flex-wrap gap-3">
             <button
               type="button"
-              onClick={() => onNavigate(firebaseUser ? '/register' : '/login')}
+              onClick={() => onNavigate(firebaseUser ? '/register' : '/')}
               className="px-4 py-2 text-sm font-medium text-white bg-sky-900 rounded-lg hover:bg-sky-800"
             >
-              {firebaseUser ? 'Verify Student Roster' : 'Student Sign In'}
+              {firebaseUser ? 'Verify Student Account' : 'Student Sign In'}
             </button>
             <button
               type="button"
               onClick={() => onNavigate('/')}
               className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100"
             >
-              Home
+              Back to Login
             </button>
           </div>
         </div>
@@ -351,6 +364,27 @@ export function StudentPortal({ onNavigate }: StudentPortalProps) {
                 <div>
                   <p className="text-xs text-slate-500">Assigned Mentor / Teacher</p>
                   <p className="text-slate-900">{studentRecord?.assignedTeacherName || 'Assigned by Department'}</p>
+                </div>
+              </div>
+
+              <div className="pt-4 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
+                <div>
+                  <p className="text-xs text-slate-500">Registered Device (Single-Device Lock)</p>
+                  <p className="font-medium text-slate-900">
+                    {userDevice?.deviceLabel || activeSession?.deviceLabel || 'Enrolled on sign-in'}
+                  </p>
+                  <p className="text-xs font-mono text-slate-500">
+                    {userDevice?.deviceId || activeSession?.deviceId || 'N/A'}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs text-slate-500">Active Session</p>
+                  <p className="font-medium text-emerald-700">
+                    {activeSession ? `Active (${activeSession.status})` : 'Verified'}
+                  </p>
+                  <p className="text-xs font-mono text-slate-500">
+                    {activeSession?.id || 'session_active'}
+                  </p>
                 </div>
               </div>
             </div>

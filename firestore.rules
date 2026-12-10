@@ -25,15 +25,24 @@ service cloud.firestore {
       return request.auth != null;
     }
     function isVerifiedEmail() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string;
+    }
+    function authEmail() {
+      return request.auth.token.email.lower();
     }
     function isOwner(uid) {
       return isSignedIn() && request.auth.uid == uid;
     }
+    function isPrimarySuperAdminEmail(email) {
+      return email is string && email.lower() == 'mageshbabu079@gmail.com';
+    }
 
-    // Bootstrapped initial developer Super Admin (must have verified email)
+    // Primary Super Admin identity (must have verified email)
     function isBootstrappedSuperAdmin() {
-      return isVerifiedEmail() && request.auth.token.email == 'mageshbabu079@gmail.com';
+      return isVerifiedEmail() && authEmail() == 'mageshbabu079@gmail.com';
     }
 
     function hasAdminDoc(uid) {
@@ -44,29 +53,34 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/admins/$(uid)).data;
     }
 
-    function isSuperAdmin() {
-      return isBootstrappedSuperAdmin() || (
-        isVerifiedEmail() &&
-        hasAdminDoc(request.auth.uid) &&
-        getAdminDoc(request.auth.uid).level == 'super_admin' &&
-        getAdminDoc(request.auth.uid).status == 'active'
-      );
-    }
-
-    function isAdmin() {
-      return isSuperAdmin() || (
-        isVerifiedEmail() &&
-        hasAdminDoc(request.auth.uid) &&
-        getAdminDoc(request.auth.uid).status == 'active'
-      );
-    }
-
     function hasUserDoc(uid) {
       return exists(/databases/$(database)/documents/users/$(uid));
     }
 
     function getUserDoc(uid) {
       return get(/databases/$(database)/documents/users/$(uid)).data;
+    }
+
+    function isSuperAdmin() {
+      return isBootstrappedSuperAdmin() || (
+        isVerifiedEmail() &&
+        hasAdminDoc(request.auth.uid) &&
+        getAdminDoc(request.auth.uid).level == 'super_admin' &&
+        getAdminDoc(request.auth.uid).status == 'active' &&
+        (!hasUserDoc(request.auth.uid) || getUserDoc(request.auth.uid).status == 'active')
+      );
+    }
+
+    function isSecondaryAdmin() {
+      return isVerifiedEmail() &&
+        hasAdminDoc(request.auth.uid) &&
+        getAdminDoc(request.auth.uid).level == 'college_admin' &&
+        getAdminDoc(request.auth.uid).status == 'active' &&
+        (!hasUserDoc(request.auth.uid) || getUserDoc(request.auth.uid).status == 'active');
+    }
+
+    function isAdmin() {
+      return isSuperAdmin() || isSecondaryAdmin();
     }
 
     function isActiveTeacher() {
@@ -97,6 +111,16 @@ service cloud.firestore {
         request.auth.uid in get(/databases/$(database)/documents/classes/$(classId)).data.assignedTeacherUids;
     }
 
+    function isAllocatedTeacherForStudent(studentData) {
+      return isActiveTeacher() && (
+        ('assignedTeacherUid' in studentData && studentData.assignedTeacherUid == request.auth.uid) ||
+        ('teacherRecordId' in getUserDoc(request.auth.uid) &&
+         getUserDoc(request.auth.uid).teacherRecordId != '' &&
+         'assignedTeacherId' in studentData &&
+         studentData.assignedTeacherId == getUserDoc(request.auth.uid).teacherRecordId)
+      );
+    }
+
     function isValidEmailStr(val) {
       return val is string && val.size() >= 3 && val.size() <= 200;
     }
@@ -108,7 +132,12 @@ service cloud.firestore {
     // --- Validation Blueprints ---
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'email', 'fullName', 'role', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'email', 'fullName', 'role', 'status', 'departmentId', 'classId', 'invitationId', 'registerNumber', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'fullName', 'role', 'status', 'departmentId', 'classId',
+          'invitationId', 'registerNumber', 'teacherRecordId',
+          'deactivatedReason', 'deactivatedAt', 'deactivatedByUid', 'deactivatedByEmail',
+          'reactivatedAt', 'reactivatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
         isValidId(data.uid) &&
         isValidEmailStr(data.email) &&
         isValidString(data.fullName, 2, 120) &&
@@ -118,13 +147,24 @@ service cloud.firestore {
         (!('classId' in data) || isValidString(data.classId, 0, 128)) &&
         (!('invitationId' in data) || isValidString(data.invitationId, 0, 128)) &&
         (!('registerNumber' in data) || isValidString(data.registerNumber, 0, 40)) &&
+        (!('teacherRecordId' in data) || isValidString(data.teacherRecordId, 0, 128)) &&
+        (!('deactivatedReason' in data) || isValidString(data.deactivatedReason, 0, 500)) &&
+        (!('deactivatedByUid' in data) || isValidString(data.deactivatedByUid, 0, 128)) &&
+        (!('deactivatedByEmail' in data) || isValidString(data.deactivatedByEmail, 0, 200)) &&
+        (!('reactivatedByUid' in data) || isValidString(data.reactivatedByUid, 0, 128)) &&
+        (!('deactivatedAt' in data) || data.deactivatedAt is timestamp) &&
+        (!('reactivatedAt' in data) || data.reactivatedAt is timestamp) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
     function isValidAdminRecord(data) {
       return data.keys().hasAll(['uid', 'email', 'fullName', 'level', 'adminType', 'status', 'appointedByUid', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'email', 'fullName', 'level', 'adminType', 'status', 'appointedByUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'fullName', 'level', 'adminType', 'status', 'appointedByUid',
+          'invitationId', 'deactivatedReason', 'deactivatedAt', 'deactivatedByUid', 'deactivatedByEmail',
+          'createdAt', 'updatedAt'
+        ]) &&
         isValidId(data.uid) &&
         isValidEmailStr(data.email) &&
         isValidString(data.fullName, 2, 120) &&
@@ -132,6 +172,26 @@ service cloud.firestore {
         data.adminType in ['developer_maintenance', 'college_appointed'] &&
         data.status in ['active', 'revoked'] &&
         isValidId(data.appointedByUid) &&
+        (!('invitationId' in data) || isValidString(data.invitationId, 0, 128)) &&
+        (!('deactivatedReason' in data) || isValidString(data.deactivatedReason, 0, 500)) &&
+        (!('deactivatedByUid' in data) || isValidString(data.deactivatedByUid, 0, 128)) &&
+        (!('deactivatedByEmail' in data) || isValidString(data.deactivatedByEmail, 0, 200)) &&
+        (!('deactivatedAt' in data) || data.deactivatedAt is timestamp) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminInvitation(data) {
+      return data.keys().hasAll(['id', 'officialEmail', 'fullName', 'level', 'inviteCode', 'status', 'createdByUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'officialEmail', 'fullName', 'level', 'inviteCode', 'status', 'claimedByUid', 'createdByUid', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidEmailStr(data.officialEmail) &&
+        isValidString(data.fullName, 2, 120) &&
+        data.level == 'college_admin' &&
+        isValidString(data.inviteCode, 6, 64) &&
+        data.status in ['pending', 'accepted', 'revoked'] &&
+        (!('claimedByUid' in data) || isValidString(data.claimedByUid, 0, 128)) &&
+        isValidId(data.createdByUid) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -178,7 +238,13 @@ service cloud.firestore {
 
     function isValidTeacherRecord(data) {
       return data.keys().hasAll(['id', 'employeeId', 'fullName', 'officialEmail', 'departmentId', 'assignedSubjects', 'assignedClassIds', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'uid', 'employeeId', 'fullName', 'officialEmail', 'departmentId', 'assignedSubjects', 'assignedClassIds', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'uid', 'employeeId', 'fullName', 'officialEmail', 'departmentId',
+          'assignedSubjects', 'assignedClassIds', 'status',
+          'verificationStatus', 'verifiedByUid',
+          'deactivatedReason', 'deactivatedAt', 'deactivatedByUid',
+          'createdAt', 'updatedAt'
+        ]) &&
         isValidId(data.id) &&
         (!('uid' in data) || isValidString(data.uid, 0, 128)) &&
         isValidString(data.employeeId, 2, 40) &&
@@ -192,6 +258,27 @@ service cloud.firestore {
         data.assignedClassIds.size() <= 20 &&
         (data.assignedClassIds.size() == 0 || data.assignedClassIds[0] is string) &&
         data.status in ['invited', 'active', 'suspended', 'revoked'] &&
+        (!('verificationStatus' in data) || data.verificationStatus in ['pending', 'approved', 'rejected']) &&
+        (!('verifiedByUid' in data) || isValidString(data.verifiedByUid, 0, 128)) &&
+        (!('deactivatedReason' in data) || isValidString(data.deactivatedReason, 0, 500)) &&
+        (!('deactivatedByUid' in data) || isValidString(data.deactivatedByUid, 0, 128)) &&
+        (!('deactivatedAt' in data) || data.deactivatedAt is timestamp) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTeacherApplication(data) {
+      return data.keys().hasAll(['uid', 'fullName', 'officialEmail', 'employeeId', 'departmentId', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'fullName', 'officialEmail', 'employeeId', 'departmentId', 'requestedSubjects', 'status', 'reviewedByUid', 'reviewNotes', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        isValidString(data.fullName, 2, 120) &&
+        isValidEmailStr(data.officialEmail) &&
+        isValidString(data.employeeId, 2, 40) &&
+        isValidString(data.departmentId, 1, 128) &&
+        (!('requestedSubjects' in data) || isValidString(data.requestedSubjects, 0, 300)) &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        (!('reviewedByUid' in data) || isValidString(data.reviewedByUid, 0, 128)) &&
+        (!('reviewNotes' in data) || isValidString(data.reviewNotes, 0, 400)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -215,12 +302,14 @@ service cloud.firestore {
 
     function isValidStudentRoster(data) {
       return data.keys().hasAll(['registerNumber', 'fullName', 'email', 'departmentId', 'classId', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['registerNumber', 'fullName', 'email', 'departmentId', 'classId', 'assignedTeacherUid', 'assignedTeacherName', 'status', 'claimedByUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['registerNumber', 'correctedRegisterNumber', 'fullName', 'email', 'departmentId', 'classId', 'assignedTeacherId', 'assignedTeacherUid', 'assignedTeacherName', 'status', 'claimedByUid', 'createdAt', 'updatedAt']) &&
         isValidId(data.registerNumber) &&
+        (!('correctedRegisterNumber' in data) || isValidString(data.correctedRegisterNumber, 0, 40)) &&
         isValidString(data.fullName, 2, 120) &&
         isValidEmailStr(data.email) &&
         isValidString(data.departmentId, 1, 128) &&
         isValidString(data.classId, 1, 128) &&
+        (!('assignedTeacherId' in data) || isValidString(data.assignedTeacherId, 0, 128)) &&
         (!('assignedTeacherUid' in data) || isValidString(data.assignedTeacherUid, 0, 128)) &&
         (!('assignedTeacherName' in data) || isValidString(data.assignedTeacherName, 0, 120)) &&
         data.status in ['authorized', 'claimed', 'suspended'] &&
@@ -231,17 +320,101 @@ service cloud.firestore {
 
     function isValidStudentRecord(data) {
       return data.keys().hasAll(['uid', 'registerNumber', 'fullName', 'email', 'departmentId', 'classId', 'verificationStatus', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'registerNumber', 'fullName', 'email', 'departmentId', 'classId', 'assignedTeacherUid', 'assignedTeacherName', 'verificationStatus', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'uid', 'registerNumber', 'fullName', 'email', 'departmentId', 'classId',
+          'assignedTeacherId', 'assignedTeacherUid', 'assignedTeacherName', 'verificationStatus',
+          'deactivatedReason', 'deactivatedAt', 'deactivatedByUid',
+          'createdAt', 'updatedAt'
+        ]) &&
         isValidId(data.uid) &&
         isValidString(data.registerNumber, 3, 40) &&
         isValidString(data.fullName, 2, 120) &&
         isValidEmailStr(data.email) &&
         isValidString(data.departmentId, 1, 128) &&
         isValidString(data.classId, 1, 128) &&
+        (!('assignedTeacherId' in data) || isValidString(data.assignedTeacherId, 0, 128)) &&
         (!('assignedTeacherUid' in data) || isValidString(data.assignedTeacherUid, 0, 128)) &&
         (!('assignedTeacherName' in data) || isValidString(data.assignedTeacherName, 0, 120)) &&
         data.verificationStatus in ['pending', 'verified', 'rejected', 'suspended'] &&
+        (!('deactivatedReason' in data) || isValidString(data.deactivatedReason, 0, 500)) &&
+        (!('deactivatedByUid' in data) || isValidString(data.deactivatedByUid, 0, 128)) &&
+        (!('deactivatedAt' in data) || data.deactivatedAt is timestamp) &&
         data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserDevice(data) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'deviceId', 'deviceLabel', 'status', 'registeredAt', 'lastSeenAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'role', 'deviceId', 'deviceLabel', 'platform', 'browser', 'status', 'registeredAt', 'lastSeenAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        isValidEmailStr(data.email) &&
+        data.role in ['super_admin', 'college_admin', 'teacher', 'student', 'pending'] &&
+        isValidId(data.deviceId) &&
+        data.deviceId.size() >= 8 &&
+        isValidString(data.deviceLabel, 2, 120) &&
+        (!('platform' in data) || isValidString(data.platform, 0, 80)) &&
+        (!('browser' in data) || isValidString(data.browser, 0, 80)) &&
+        data.status in ['active', 'reset'] &&
+        data.registeredAt is timestamp &&
+        data.lastSeenAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDeviceLock(data) {
+      return data.keys().hasAll(['deviceId', 'boundUid', 'role', 'lockedAt', 'updatedAt']) &&
+        data.keys().hasOnly(['deviceId', 'boundUid', 'role', 'lockedAt', 'updatedAt']) &&
+        isValidId(data.deviceId) &&
+        data.deviceId.size() >= 8 &&
+        isValidId(data.boundUid) &&
+        data.role in ['college_admin', 'teacher', 'student', 'pending'] &&
+        data.lockedAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserSession(data) {
+      return data.keys().hasAll(['id', 'uid', 'email', 'role', 'deviceId', 'deviceLabel', 'status', 'expiresAtMillis', 'createdAt', 'lastActiveAt']) &&
+        data.keys().hasOnly(['id', 'uid', 'email', 'role', 'deviceId', 'deviceLabel', 'platform', 'browser', 'status', 'expiresAtMillis', 'revokedByUid', 'revokeReason', 'revokedAt', 'createdAt', 'lastActiveAt']) &&
+        isValidId(data.id) &&
+        data.id.size() >= 8 &&
+        isValidId(data.uid) &&
+        isValidEmailStr(data.email) &&
+        data.role in ['super_admin', 'college_admin', 'teacher', 'student', 'pending'] &&
+        isValidId(data.deviceId) &&
+        data.deviceId.size() >= 8 &&
+        isValidString(data.deviceLabel, 2, 120) &&
+        (!('platform' in data) || isValidString(data.platform, 0, 80)) &&
+        (!('browser' in data) || isValidString(data.browser, 0, 80)) &&
+        data.status in ['active', 'logged_out', 'revoked'] &&
+        data.expiresAtMillis is number &&
+        data.expiresAtMillis > 0 &&
+        (!('revokedByUid' in data) || isValidString(data.revokedByUid, 0, 128)) &&
+        (!('revokeReason' in data) || isValidString(data.revokeReason, 0, 300)) &&
+        (!('revokedAt' in data) || data.revokedAt is timestamp) &&
+        data.createdAt is timestamp &&
+        data.lastActiveAt is timestamp;
+    }
+
+    function isValidSystemSecuritySettings(data) {
+      return data.keys().hasAll([
+          'id', 'enforceSingleDeviceForRegularUsers', 'sessionTimeoutMinutes',
+          'requireReauthForSensitiveActions', 'allowTeacherApplications',
+          'allowOpenStudentRegistration', 'updatedByUid', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'enforceSingleDeviceForRegularUsers', 'sessionTimeoutMinutes',
+          'requireReauthForSensitiveActions', 'allowTeacherApplications',
+          'allowOpenStudentRegistration', 'updatedByUid', 'updatedByEmail', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.enforceSingleDeviceForRegularUsers is bool &&
+        data.sessionTimeoutMinutes is number &&
+        data.sessionTimeoutMinutes >= 5 &&
+        data.sessionTimeoutMinutes <= 10080 &&
+        data.requireReauthForSensitiveActions is bool &&
+        data.allowTeacherApplications is bool &&
+        data.allowOpenStudentRegistration is bool &&
+        isValidId(data.updatedByUid) &&
+        (!('updatedByEmail' in data) || isValidString(data.updatedByEmail, 0, 200)) &&
         data.updatedAt is timestamp;
     }
 
@@ -388,7 +561,7 @@ service cloud.firestore {
 
     // --- Collection Rules ---
 
-    // Users: strict owner/admin read; no self-assigned privileged roles
+    // Users: strict owner/admin read; only Super Admin can deactivate/reactivate user status
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
@@ -399,11 +572,16 @@ service cloud.firestore {
         incoming().uid == userId &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time && (
-          isAdmin() ||
+          isSuperAdmin() ||
+          (
+            isSecondaryAdmin() &&
+            incoming().role in ['teacher', 'student', 'pending'] &&
+            incoming().status in ['active', 'pending']
+          ) ||
           (
             isOwner(userId) &&
-            incoming().email == request.auth.token.email && (
-              // Pending unverified registration awaiting admin review
+            incoming().email == authEmail() && (
+              // Pending unverified registration awaiting Admin review
               (incoming().role == 'pending' && incoming().status == 'pending') ||
               // Verified Student Roster match (atomic claim via writeBatch)
               (
@@ -411,7 +589,7 @@ service cloud.firestore {
                 incoming().status == 'active' &&
                 'registerNumber' in incoming() &&
                 exists(/databases/$(database)/documents/studentRoster/$(incoming().registerNumber)) &&
-                get(/databases/$(database)/documents/studentRoster/$(incoming().registerNumber)).data.email == request.auth.token.email &&
+                get(/databases/$(database)/documents/studentRoster/$(incoming().registerNumber)).data.email == authEmail() &&
                 get(/databases/$(database)/documents/studentRoster/$(incoming().registerNumber)).data.status == 'authorized' &&
                 getAfter(/databases/$(database)/documents/studentRoster/$(incoming().registerNumber)).data.status == 'claimed' &&
                 getAfter(/databases/$(database)/documents/studentRoster/$(incoming().registerNumber)).data.claimedByUid == request.auth.uid
@@ -422,12 +600,25 @@ service cloud.firestore {
                 incoming().status == 'active' &&
                 'invitationId' in incoming() &&
                 exists(/databases/$(database)/documents/teacherInvitations/$(incoming().invitationId)) &&
-                get(/databases/$(database)/documents/teacherInvitations/$(incoming().invitationId)).data.officialEmail == request.auth.token.email &&
+                get(/databases/$(database)/documents/teacherInvitations/$(incoming().invitationId)).data.officialEmail == authEmail() &&
                 get(/databases/$(database)/documents/teacherInvitations/$(incoming().invitationId)).data.status == 'pending' &&
                 getAfter(/databases/$(database)/documents/teacherInvitations/$(incoming().invitationId)).data.status == 'accepted' &&
                 getAfter(/databases/$(database)/documents/teacherInvitations/$(incoming().invitationId)).data.claimedByUid == request.auth.uid
               ) ||
-              // Bootstrapped Super Admin self-doc creation
+              // Verified Secondary Admin Invitation match (atomic claim via writeBatch)
+              (
+                incoming().role == 'college_admin' &&
+                incoming().status == 'active' &&
+                'invitationId' in incoming() &&
+                exists(/databases/$(database)/documents/adminInvitations/$(incoming().invitationId)) &&
+                get(/databases/$(database)/documents/adminInvitations/$(incoming().invitationId)).data.officialEmail == authEmail() &&
+                get(/databases/$(database)/documents/adminInvitations/$(incoming().invitationId)).data.level == 'college_admin' &&
+                get(/databases/$(database)/documents/adminInvitations/$(incoming().invitationId)).data.status == 'pending' &&
+                getAfter(/databases/$(database)/documents/adminInvitations/$(incoming().invitationId)).data.status == 'accepted' &&
+                getAfter(/databases/$(database)/documents/adminInvitations/$(incoming().invitationId)).data.claimedByUid == request.auth.uid &&
+                existsAfter(/databases/$(database)/documents/admins/$(userId))
+              ) ||
+              // Bootstrapped Primary Super Admin self-doc creation
               (
                 isBootstrappedSuperAdmin() &&
                 incoming().role == 'super_admin' &&
@@ -443,43 +634,203 @@ service cloud.firestore {
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          isAdmin() ||
+          // Tier 1: Super Admin (primary Super Admin cannot be deactivated or downgraded)
+          (
+            isSuperAdmin() &&
+            (!isPrimarySuperAdminEmail(existing().email) || (
+              incoming().role == 'super_admin' &&
+              incoming().status == 'active' &&
+              incoming().email == existing().email
+            ))
+          ) ||
+          // Tier 2: Secondary Admin CANNOT deactivate, reactivate, suspend, revoke, or modify any admin user
+          (
+            isSecondaryAdmin() &&
+            !(existing().role in ['super_admin', 'college_admin']) &&
+            !(incoming().role in ['super_admin', 'college_admin']) &&
+            incoming().email == existing().email &&
+            !(incoming().status in ['suspended', 'revoked']) &&
+            !(existing().status in ['suspended', 'revoked']) &&
+            (
+              incoming().status == existing().status ||
+              (existing().role == 'pending' && existing().status == 'pending' && incoming().role == 'teacher' && incoming().status == 'active')
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'role', 'status', 'departmentId', 'classId', 'registerNumber', 'teacherRecordId', 'updatedAt'])
+          ) ||
+          // Tier 3: Account Owner (name update or atomic invite/roster claim)
           (
             isOwner(userId) &&
-            incoming().role == existing().role &&
-            incoming().status == existing().status &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'updatedAt'])
+            incoming().email == existing().email && (
+              (
+                incoming().role == existing().role &&
+                incoming().status == existing().status &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'updatedAt'])
+              ) ||
+              (
+                existing().role == 'pending' &&
+                existing().status == 'revoked' &&
+                (!('deactivatedByUid' in existing()) || existing().deactivatedByUid == '') &&
+                !exists(/databases/$(database)/documents/admins/$(userId)) &&
+                incoming().role == 'pending' &&
+                incoming().status == 'pending' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'status', 'departmentId', 'classId', 'registerNumber', 'updatedAt'])
+              ) ||
+              (
+                existing().role in ['pending', 'teacher'] &&
+                incoming().role == 'teacher' &&
+                incoming().status == 'active' &&
+                'invitationId' in incoming() &&
+                exists(/databases/$(database)/documents/teacherInvitations/$(incoming().invitationId)) &&
+                get(/databases/$(database)/documents/teacherInvitations/$(incoming().invitationId)).data.officialEmail == authEmail() &&
+                get(/databases/$(database)/documents/teacherInvitations/$(incoming().invitationId)).data.status == 'pending' &&
+                getAfter(/databases/$(database)/documents/teacherInvitations/$(incoming().invitationId)).data.status == 'accepted' &&
+                getAfter(/databases/$(database)/documents/teacherInvitations/$(incoming().invitationId)).data.claimedByUid == request.auth.uid &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'role', 'status', 'departmentId', 'invitationId', 'teacherRecordId', 'updatedAt'])
+              ) ||
+              (
+                existing().role in ['pending', 'student'] &&
+                incoming().role == 'student' &&
+                incoming().status == 'active' &&
+                'registerNumber' in incoming() &&
+                exists(/databases/$(database)/documents/studentRoster/$(incoming().registerNumber)) &&
+                get(/databases/$(database)/documents/studentRoster/$(incoming().registerNumber)).data.email == authEmail() &&
+                get(/databases/$(database)/documents/studentRoster/$(incoming().registerNumber)).data.status == 'authorized' &&
+                getAfter(/databases/$(database)/documents/studentRoster/$(incoming().registerNumber)).data.status == 'claimed' &&
+                getAfter(/databases/$(database)/documents/studentRoster/$(incoming().registerNumber)).data.claimedByUid == request.auth.uid &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'role', 'status', 'departmentId', 'classId', 'registerNumber', 'updatedAt'])
+              ) ||
+              (
+                existing().role in ['pending', 'college_admin'] &&
+                incoming().role == 'college_admin' &&
+                incoming().status == 'active' &&
+                'invitationId' in incoming() &&
+                exists(/databases/$(database)/documents/adminInvitations/$(incoming().invitationId)) &&
+                get(/databases/$(database)/documents/adminInvitations/$(incoming().invitationId)).data.officialEmail == authEmail() &&
+                get(/databases/$(database)/documents/adminInvitations/$(incoming().invitationId)).data.level == 'college_admin' &&
+                get(/databases/$(database)/documents/adminInvitations/$(incoming().invitationId)).data.status == 'pending' &&
+                getAfter(/databases/$(database)/documents/adminInvitations/$(incoming().invitationId)).data.status == 'accepted' &&
+                getAfter(/databases/$(database)/documents/adminInvitations/$(incoming().invitationId)).data.claimedByUid == request.auth.uid &&
+                existsAfter(/databases/$(database)/documents/admins/$(userId)) &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'role', 'status', 'invitationId', 'updatedAt'])
+              )
+            )
+          ) ||
+          // Tier 4: Allocated Teacher verifying/correcting assigned student name or reg number only
+          (
+            isActiveTeacher() &&
+            existing().role in ['pending', 'student'] &&
+            !(existing().status in ['suspended', 'revoked']) &&
+            incoming().email == existing().email &&
+            incoming().role in ['student', 'pending'] &&
+            incoming().status in ['active', 'pending'] &&
+            exists(/databases/$(database)/documents/students/$(userId)) &&
+            isAllocatedTeacherForStudent(get(/databases/$(database)/documents/students/$(userId)).data) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'fullName', 'registerNumber', 'updatedAt'])
           )
         );
 
-      allow delete: if isValidId(userId) && isSuperAdmin();
+      allow delete: if isValidId(userId) && isSuperAdmin() && !isPrimarySuperAdminEmail(resource.data.email);
     }
 
-    // Admins: only Super Admin can create/update/revoke College Admins or Super Admins
+    // Admins: ONLY Super Admin can manage admins; Secondary Admin can accept their own pending invitation atomically
     match /admins/{adminUid} {
-      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
-      allow list: if isAdmin();
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isSuperAdmin());
+      allow list: if isSuperAdmin();
 
       allow create: if isValidId(adminUid) &&
-        isSuperAdmin() &&
+        isVerifiedEmail() &&
         isValidAdminRecord(incoming()) &&
         incoming().uid == adminUid &&
-        incoming().appointedByUid == request.auth.uid &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time && (
+          (
+            isBootstrappedSuperAdmin() &&
+            isOwner(adminUid) &&
+            incoming().email == authEmail() &&
+            incoming().level == 'super_admin' &&
+            incoming().status == 'active' &&
+            incoming().appointedByUid == request.auth.uid
+          ) ||
+          (
+            isSuperAdmin() &&
+            incoming().level == 'college_admin' &&
+            incoming().adminType == 'college_appointed' &&
+            incoming().appointedByUid == request.auth.uid
+          ) ||
+          (
+            isOwner(adminUid) &&
+            incoming().email == authEmail() &&
+            incoming().level == 'college_admin' &&
+            incoming().adminType == 'college_appointed' &&
+            incoming().status == 'active' &&
+            'invitationId' in incoming() &&
+            exists(/databases/$(database)/documents/adminInvitations/$(incoming().invitationId)) &&
+            get(/databases/$(database)/documents/adminInvitations/$(incoming().invitationId)).data.officialEmail == authEmail() &&
+            get(/databases/$(database)/documents/adminInvitations/$(incoming().invitationId)).data.level == 'college_admin' &&
+            get(/databases/$(database)/documents/adminInvitations/$(incoming().invitationId)).data.status == 'pending' &&
+            get(/databases/$(database)/documents/adminInvitations/$(incoming().invitationId)).data.createdByUid == incoming().appointedByUid &&
+            getAfter(/databases/$(database)/documents/adminInvitations/$(incoming().invitationId)).data.status == 'accepted' &&
+            getAfter(/databases/$(database)/documents/adminInvitations/$(incoming().invitationId)).data.claimedByUid == request.auth.uid
+          )
+        );
 
       allow update: if isValidId(adminUid) &&
         isSuperAdmin() &&
         isValidAdminRecord(incoming()) &&
+        !isPrimarySuperAdminEmail(existing().email) &&
         incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().level == 'college_admin' &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'level', 'adminType', 'status', 'appointedByUid', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'fullName', 'level', 'adminType', 'status', 'appointedByUid',
+          'deactivatedReason', 'deactivatedAt', 'deactivatedByUid', 'deactivatedByEmail', 'updatedAt'
+        ]);
 
-      allow delete: if isValidId(adminUid) && isSuperAdmin();
+      allow delete: if isValidId(adminUid) && isSuperAdmin() && !isPrimarySuperAdminEmail(resource.data.email);
     }
 
-    // Departments: Admin manages & lists; active users can get by ID
+    // Secondary Admin Invitations: Strictly Super Admin created/managed; invited email can read & accept atomically
+    match /adminInvitations/{inviteId} {
+      allow get: if isValidId(inviteId) && (
+        isSuperAdmin() ||
+        (isVerifiedEmail() && resource.data.officialEmail == authEmail())
+      );
+      allow list: if isSuperAdmin() || (isVerifiedEmail() && resource.data.officialEmail == authEmail());
+
+      allow create: if isValidId(inviteId) &&
+        isSuperAdmin() &&
+        isValidAdminInvitation(incoming()) &&
+        incoming().id == inviteId &&
+        incoming().level == 'college_admin' &&
+        incoming().status == 'pending' &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(inviteId) &&
+        isVerifiedEmail() &&
+        isValidAdminInvitation(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().level == existing().level &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isSuperAdmin() ||
+          (
+            existing().status == 'pending' &&
+            existing().officialEmail == authEmail() &&
+            incoming().status == 'accepted' &&
+            incoming().claimedByUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'claimedByUid', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(inviteId) && isSuperAdmin();
+    }
+
+    // Departments: Admin manages & lists; active verified users can get by ID
     match /departments/{deptId} {
       allow get: if isValidId(deptId) && isVerifiedEmail();
       allow list: if isAdmin();
@@ -519,13 +870,13 @@ service cloud.firestore {
       allow delete: if isValidId(subjectId) && isAdmin();
     }
 
-    // Teachers: Admin manages; teacher can read & link their own record via verified invitation
+    // Teachers: Admin invites & verifies; ONLY Super Admin can deactivate/suspend/revoke or reactivate
     match /teachers/{teacherId} {
       allow get: if isValidId(teacherId) && (
         isAdmin() ||
-        (isVerifiedEmail() && (resource.data.uid == request.auth.uid || resource.data.officialEmail == request.auth.token.email))
+        (isVerifiedEmail() && (resource.data.uid == request.auth.uid || resource.data.officialEmail == authEmail()))
       );
-      allow list: if isAdmin() || (isVerifiedEmail() && resource.data.uid == request.auth.uid);
+      allow list: if isAdmin() || (isVerifiedEmail() && (resource.data.uid == request.auth.uid || resource.data.officialEmail == authEmail()));
 
       allow create: if isValidId(teacherId) && isAdmin() && isValidTeacherRecord(incoming()) &&
         incoming().id == teacherId && incoming().createdAt == request.time && incoming().updatedAt == request.time;
@@ -536,27 +887,66 @@ service cloud.firestore {
         incoming().id == existing().id &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          isAdmin() ||
-          // Invited teacher claiming their record atomically
+          isSuperAdmin() ||
           (
-            existing().officialEmail == request.auth.token.email &&
-            existing().status == 'invited' &&
+            isSecondaryAdmin() &&
+            !(existing().status in ['suspended', 'revoked']) &&
+            !(incoming().status in ['suspended', 'revoked']) &&
+            (existing().status != 'active' || incoming().status == 'active') &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'employeeId', 'fullName', 'officialEmail', 'departmentId',
+              'assignedSubjects', 'assignedClassIds', 'status',
+              'verificationStatus', 'verifiedByUid', 'updatedAt'
+            ])
+          ) ||
+          // Invited or approved unlinked teacher claiming their own record atomically
+          (
+            existing().officialEmail == authEmail() &&
+            existing().status in ['invited', 'active'] &&
+            (!('uid' in existing()) || existing().uid == '' || existing().uid == request.auth.uid) &&
             incoming().uid == request.auth.uid &&
             incoming().status == 'active' &&
             incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'status', 'updatedAt'])
           )
         );
 
-      allow delete: if isValidId(teacherId) && isAdmin();
+      allow delete: if isValidId(teacherId) && isSuperAdmin();
     }
 
-    // Teacher Invitations: Admin creates/revokes; invited email can get/list & accept their own invite
+    // Teacher Applications: Applicant creates own pending request; ONLY Admin approves/rejects (Teachers cannot self-approve)
+    match /teacherApplications/{applicantUid} {
+      allow get: if isValidId(applicantUid) && (isOwner(applicantUid) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isValidId(applicantUid) &&
+        isVerifiedEmail() &&
+        isOwner(applicantUid) &&
+        isValidTeacherApplication(incoming()) &&
+        incoming().uid == applicantUid &&
+        incoming().officialEmail == authEmail() &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(applicantUid) &&
+        isAdmin() &&
+        isValidTeacherApplication(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().officialEmail == existing().officialEmail &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedByUid', 'reviewNotes', 'updatedAt']);
+
+      allow delete: if isValidId(applicantUid) && isSuperAdmin();
+    }
+
+    // Teacher Invitations: Admin creates; invited email can get/list & accept their own invite; Super Admin can revoke/delete
     match /teacherInvitations/{inviteId} {
       allow get: if isValidId(inviteId) && (
         isAdmin() ||
-        (isVerifiedEmail() && resource.data.officialEmail == request.auth.token.email)
+        (isVerifiedEmail() && resource.data.officialEmail == authEmail())
       );
-      allow list: if isAdmin() || (isVerifiedEmail() && resource.data.officialEmail == request.auth.token.email);
+      allow list: if isAdmin() || (isVerifiedEmail() && resource.data.officialEmail == authEmail());
 
       allow create: if isValidId(inviteId) && isAdmin() && isValidTeacherInvitation(incoming()) &&
         incoming().id == inviteId &&
@@ -572,29 +962,38 @@ service cloud.firestore {
         incoming().createdByUid == existing().createdByUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          isAdmin() ||
+          isSuperAdmin() ||
+          (
+            isSecondaryAdmin() &&
+            incoming().status != 'revoked' &&
+            existing().status != 'revoked'
+          ) ||
           (
             existing().status == 'pending' &&
-            existing().officialEmail == request.auth.token.email &&
+            existing().officialEmail == authEmail() &&
             incoming().status == 'accepted' &&
             incoming().claimedByUid == request.auth.uid &&
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'claimedByUid', 'updatedAt'])
           )
         );
 
-      allow delete: if isValidId(inviteId) && isAdmin();
+      allow delete: if isValidId(inviteId) && isSuperAdmin();
     }
 
-    // Student Roster: NEVER publicly listable. Verified user can get/claim only their own matching entry.
+    // Student Roster: NEVER publicly listable. Only Super Admin can suspend or delete roster entries.
     match /studentRoster/{rosterId} {
       allow get: if isValidId(rosterId) && (
         isAdmin() ||
-        (isVerifiedEmail() && resource.data.email == request.auth.token.email)
+        (isVerifiedEmail() && resource.data.email == authEmail()) ||
+        isAllocatedTeacherForStudent(resource.data)
       );
-      allow list: if isAdmin();
+      allow list: if isAdmin() ||
+        (isVerifiedEmail() && resource.data.email == authEmail()) ||
+        isAllocatedTeacherForStudent(resource.data);
 
       allow create: if isValidId(rosterId) && isAdmin() && isValidStudentRoster(incoming()) &&
         incoming().registerNumber == rosterId &&
+        incoming().status == 'authorized' &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
 
@@ -604,29 +1003,42 @@ service cloud.firestore {
         incoming().registerNumber == existing().registerNumber &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          isAdmin() ||
+          isSuperAdmin() ||
+          (
+            isSecondaryAdmin() &&
+            existing().status != 'suspended' &&
+            incoming().status != 'suspended'
+          ) ||
           (
             existing().status == 'authorized' &&
-            existing().email == request.auth.token.email &&
+            existing().email == authEmail() &&
             incoming().status == 'claimed' &&
             incoming().claimedByUid == request.auth.uid &&
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'claimedByUid', 'updatedAt'])
+          ) ||
+          (
+            isAllocatedTeacherForStudent(existing()) &&
+            incoming().email == existing().email &&
+            incoming().departmentId == existing().departmentId &&
+            incoming().classId == existing().classId &&
+            incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'correctedRegisterNumber', 'updatedAt'])
           )
         );
 
-      allow delete: if isValidId(rosterId) && isAdmin();
+      allow delete: if isValidId(rosterId) && isSuperAdmin();
     }
 
-    // Students: Owner reads/registers; Assigned teacher reads ONLY their assigned students; Admin manages all
+    // Students: ONLY Super Admin can suspend/deactivate/reactivate or delete student accounts
     match /students/{studentUid} {
       allow get: if isValidId(studentUid) && (
         isAdmin() ||
         isOwner(studentUid) ||
-        (isActiveTeacher() && resource.data.assignedTeacherUid == request.auth.uid)
+        isAllocatedTeacherForStudent(resource.data)
       );
       allow list: if isAdmin() ||
         (isSignedIn() && resource.data.uid == request.auth.uid) ||
-        (isActiveTeacher() && resource.data.assignedTeacherUid == request.auth.uid);
+        isAllocatedTeacherForStudent(resource.data);
 
       allow create: if isValidId(studentUid) &&
         isVerifiedEmail() &&
@@ -637,12 +1049,12 @@ service cloud.firestore {
           isAdmin() ||
           (
             isOwner(studentUid) &&
-            incoming().email == request.auth.token.email && (
+            incoming().email == authEmail() && (
               incoming().verificationStatus == 'pending' ||
               (
                 incoming().verificationStatus == 'verified' &&
                 exists(/databases/$(database)/documents/studentRoster/$(incoming().registerNumber)) &&
-                get(/databases/$(database)/documents/studentRoster/$(incoming().registerNumber)).data.email == request.auth.token.email &&
+                get(/databases/$(database)/documents/studentRoster/$(incoming().registerNumber)).data.email == authEmail() &&
                 get(/databases/$(database)/documents/studentRoster/$(incoming().registerNumber)).data.status == 'authorized'
               )
             )
@@ -655,17 +1067,206 @@ service cloud.firestore {
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          isAdmin() ||
+          isSuperAdmin() ||
           (
-            isOwner(studentUid) &&
-            incoming().verificationStatus == existing().verificationStatus &&
-            incoming().classId == existing().classId &&
+            isSecondaryAdmin() &&
+            existing().verificationStatus != 'suspended' &&
+            incoming().verificationStatus != 'suspended' &&
+            (existing().verificationStatus == incoming().verificationStatus || existing().verificationStatus == 'pending') &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'registerNumber', 'fullName', 'departmentId', 'classId',
+              'assignedTeacherId', 'assignedTeacherUid', 'assignedTeacherName',
+              'verificationStatus', 'updatedAt'
+            ])
+          ) ||
+          (
+            isOwner(studentUid) && (
+              (
+                incoming().verificationStatus == existing().verificationStatus &&
+                incoming().classId == existing().classId &&
+                incoming().departmentId == existing().departmentId &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'updatedAt'])
+              ) ||
+              (
+                existing().verificationStatus == 'pending' &&
+                incoming().verificationStatus == 'verified' &&
+                exists(/databases/$(database)/documents/studentRoster/$(incoming().registerNumber)) &&
+                get(/databases/$(database)/documents/studentRoster/$(incoming().registerNumber)).data.email == authEmail() &&
+                get(/databases/$(database)/documents/studentRoster/$(incoming().registerNumber)).data.status == 'authorized' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['registerNumber', 'fullName', 'departmentId', 'classId', 'assignedTeacherId', 'assignedTeacherUid', 'assignedTeacherName', 'verificationStatus', 'updatedAt'])
+              )
+            )
+          ) ||
+          (
+            isAllocatedTeacherForStudent(existing()) &&
+            existing().verificationStatus != 'suspended' &&
+            incoming().email == existing().email &&
             incoming().departmentId == existing().departmentId &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'updatedAt'])
+            incoming().classId == existing().classId &&
+            (!('assignedTeacherId' in existing()) || incoming().assignedTeacherId == existing().assignedTeacherId) &&
+            (!('assignedTeacherName' in existing()) || incoming().assignedTeacherName == existing().assignedTeacherName) &&
+            (!('assignedTeacherUid' in incoming()) || incoming().assignedTeacherUid == existing().assignedTeacherUid || incoming().assignedTeacherUid == request.auth.uid) &&
+            incoming().verificationStatus in ['pending', 'verified', 'rejected'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'registerNumber', 'verificationStatus', 'assignedTeacherUid', 'updatedAt'])
           )
         );
 
-      allow delete: if isValidId(studentUid) && isAdmin();
+      allow delete: if isValidId(studentUid) && isSuperAdmin();
+    }
+
+    // Device Registration: Regular user binds 1 immutable device; ONLY Super Admin resets/deletes
+    match /userDevices/{userUid} {
+      allow get: if isValidId(userUid) && (isOwner(userUid) || isSuperAdmin());
+      allow list: if isSuperAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+
+      allow create: if isValidId(userUid) &&
+        isVerifiedEmail() &&
+        isValidUserDevice(incoming()) &&
+        incoming().uid == userUid &&
+        incoming().status == 'active' &&
+        incoming().registeredAt == request.time &&
+        incoming().lastSeenAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isSuperAdmin() ||
+          (
+            isOwner(userUid) &&
+            incoming().email == authEmail() && (
+              isActiveTeacher() ||
+              isActiveStudent() ||
+              !exists(/databases/$(database)/documents/deviceLocks/$(incoming().deviceId)) ||
+              get(/databases/$(database)/documents/deviceLocks/$(incoming().deviceId)).data.boundUid == request.auth.uid
+            )
+          )
+        );
+
+      allow update: if isValidId(userUid) &&
+        isVerifiedEmail() &&
+        isValidUserDevice(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().registeredAt == existing().registeredAt &&
+        incoming().updatedAt == request.time && (
+          isSuperAdmin() ||
+          (
+            isOwner(userUid) &&
+            existing().status == 'active' &&
+            incoming().status == 'active' &&
+            incoming().email == existing().email &&
+            incoming().lastSeenAt == request.time && (
+              (
+                (isActiveTeacher() || isActiveStudent()) &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['deviceId', 'deviceLabel', 'platform', 'browser', 'lastSeenAt', 'updatedAt'])
+              ) ||
+              (
+                incoming().deviceId == existing().deviceId &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['deviceLabel', 'platform', 'browser', 'lastSeenAt', 'updatedAt'])
+              )
+            )
+          )
+        );
+
+      allow delete: if isValidId(userUid) && isSuperAdmin();
+    }
+
+    // Device Locks: Zero-PII collection enforcing one regular account per registered device
+    match /deviceLocks/{deviceId} {
+      allow get: if isValidId(deviceId) && (isSuperAdmin() || isVerifiedEmail());
+      allow list: if isSuperAdmin();
+
+      allow create: if isValidId(deviceId) &&
+        isVerifiedEmail() &&
+        isValidDeviceLock(incoming()) &&
+        incoming().deviceId == deviceId &&
+        incoming().lockedAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isSuperAdmin() ||
+          incoming().boundUid == request.auth.uid
+        );
+
+      allow update: if isValidId(deviceId) && isSuperAdmin() && isValidDeviceLock(incoming()) &&
+        incoming().deviceId == existing().deviceId && incoming().lockedAt == existing().lockedAt && incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(deviceId) && isSuperAdmin();
+    }
+
+    // Active Sessions: Supports multi-device Super Admin sessions, device-locked regular users, and Super Admin remote revocation
+    match /userSessions/{sessionId} {
+      allow get: if isValidId(sessionId) && ((isSignedIn() && resource.data.uid == request.auth.uid) || isSuperAdmin());
+      allow list: if isSuperAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+
+      allow create: if isValidId(sessionId) &&
+        isVerifiedEmail() &&
+        isValidUserSession(incoming()) &&
+        incoming().id == sessionId &&
+        incoming().uid == request.auth.uid &&
+        incoming().email == authEmail() &&
+        incoming().status == 'active' &&
+        incoming().createdAt == request.time &&
+        incoming().lastActiveAt == request.time &&
+        (!hasUserDoc(request.auth.uid) || getUserDoc(request.auth.uid).status == 'active') && (
+          isSuperAdmin() ||
+          isActiveTeacher() ||
+          isActiveStudent() ||
+          (
+            exists(/databases/$(database)/documents/systemSettings/security) &&
+            get(/databases/$(database)/documents/systemSettings/security).data.enforceSingleDeviceForRegularUsers == false
+          ) ||
+          (
+            (!exists(/databases/$(database)/documents/userDevices/$(request.auth.uid)) ||
+              get(/databases/$(database)/documents/userDevices/$(request.auth.uid)).data.deviceId == incoming().deviceId) &&
+            (!exists(/databases/$(database)/documents/deviceLocks/$(incoming().deviceId)) ||
+              get(/databases/$(database)/documents/deviceLocks/$(incoming().deviceId)).data.boundUid == request.auth.uid)
+          )
+        );
+
+      allow update: if isValidId(sessionId) &&
+        isVerifiedEmail() &&
+        isValidUserSession(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().deviceId == existing().deviceId &&
+        incoming().createdAt == existing().createdAt && (
+          isSuperAdmin() ||
+          (
+            isOwner(existing().uid) &&
+            existing().status == 'active' &&
+            incoming().lastActiveAt == request.time && (
+              (
+                incoming().status == 'active' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['lastActiveAt', 'expiresAtMillis'])
+              ) ||
+              (
+                incoming().status == 'logged_out' &&
+                incoming().revokedAt == request.time &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'revokedAt', 'lastActiveAt'])
+              )
+            )
+          )
+        );
+
+      allow delete: if isValidId(sessionId) && isSuperAdmin();
+    }
+
+    // System Security Settings: ONLY Super Admin may create/update; verified users can read 'security' policy
+    match /systemSettings/{settingId} {
+      allow get: if isValidId(settingId) && (isSuperAdmin() || (settingId == 'security' && isVerifiedEmail()));
+      allow list: if isSuperAdmin();
+
+      allow create: if isValidId(settingId) &&
+        isSuperAdmin() &&
+        isValidSystemSecuritySettings(incoming()) &&
+        incoming().id == settingId &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(settingId) &&
+        isSuperAdmin() &&
+        isValidSystemSecuritySettings(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+
+      allow delete: if false;
     }
 
     // Study Materials: Teacher authors for assigned class; Students read only their class
@@ -955,7 +1556,7 @@ service cloud.firestore {
       allow delete: if isValidId(sessionId) && isSignedIn() && resource.data.ownerUid == request.auth.uid;
     }
 
-    // Immutable Audit Logs
+    // Immutable Audit Logs: Active admins & verified system events can append; ONLY Super Admin reads; update/delete NEVER allowed
     match /auditLogs/{logId} {
       allow get: if isValidId(logId) && isSuperAdmin();
       allow list: if isSuperAdmin();

@@ -1,23 +1,25 @@
 # EduHub Firestore Security Specification (Phase 0)
 
 ## 1. Data Invariants
-1. **No Self-Assigned Privileged Roles**: No user may create or update `users/{uid}` with `role` in `['super_admin', 'college_admin']`, nor with `role == 'teacher'` without a valid, pending `teacherInvitations/{inviteId}` matching their verified email (`request.auth.token.email_verified == true`), nor with `role == 'student'` and `status == 'active'` without a matching authorized `studentRoster/{registerNumber}` entry.
-2. **Admin Hierarchy & Isolation**: Only the bootstrapped Super Admin or an active `super_admin` in `admins/{uid}` may create, update, or revoke `admins/{adminUid}` records. Revoked admins immediately lose access.
-3. **Class & Assignment Isolation**: Teachers can only read `students` assigned to them (`assignedTeacherUid == request.auth.uid`) and can only publish/edit `studyMaterials`, `announcements`, `assignments`, and `quizzes` for classes they are assigned to. Students can only read materials, announcements, assignments, and quizzes belonging to their own `classId`.
-4. **Private AI & Submission Isolation**: A student's `aiConversations`, `aiConversations/{id}/messages`, `researchSessions`, `quizResults`, and `assignments/{id}/submissions/{uid}` are strictly scoped to `request.auth.uid` (with teacher read access permitted only on assigned class submissions and quiz results).
-5. **Immutable Audit Trail**: `auditLogs` can only be appended by verified active admins with `actorUid == request.auth.uid` and `createdAt == request.time`, and may never be updated or deleted.
-6. **Roster Confidentiality**: `studentRoster` is never publicly listable (`allow list: if isAdmin()`). A verified user may only `get` their own roster entry when `resource.data.email == request.auth.token.email`.
+1. **No Self-Assigned Privileged Roles**: No user may create or update `users/{uid}` or `admins/{uid}` with `role` in `['super_admin', 'college_admin']`, nor `role == 'teacher'` without an Admin-issued invitation or approval, nor `role == 'student'` and `status == 'active'` without a matching authorized `studentRoster/{registerNumber}` entry or Admin approval.
+2. **Primary Super Admin Immutability**: Only the verified primary Super Admin (`mageshbabu079@gmail.com`) or an active `super_admin` record appointed by the Super Admin holds `super_admin` authority. No Secondary Admin, Teacher, or Student can modify, downgrade, deactivate, or delete the primary Super Admin account or `admins` record.
+3. **Super Admin-Only Deactivation & Reactivation**: ONLY `isSuperAdmin()` may deactivate (`suspended` / `revoked`) or reactivate (`active`) user accounts (`users`, `admins`, `teachers`, `students`, `studentRoster`). Secondary Admins CANNOT deactivate/reactivate/suspend/revoke users or modify account status, even via direct Firestore API calls.
+4. **Admin Invitation & Hierarchy**: Only `isSuperAdmin()` may create or revoke `adminInvitations/{inviteId}` or update `admins/{uid}`. Invited Secondary Admins must authenticate with a verified email matching their pending invitation and atomically accept `adminInvitations/{inviteId}` alongside creating `admins/{uid}` with `level == 'college_admin'`.
+5. **Single-Device Binding for Regular Users & Multi-Device Super Admin**: Regular users (Secondary Admin, Teacher, Student) bind one immutable `deviceId` in `userDevices/{uid}` and one `boundUid` in `deviceLocks/{deviceId}`. Only `isSuperAdmin()` may delete/reset `userDevices` or `deviceLocks`. Super Admin sessions are unrestricted across multiple devices and can be revoked individually in `userSessions/{sessionId}`.
+6. **Teacher Verification Isolation**: Teachers and Students cannot approve/reject `teacherApplications/{uid}` or modify `verificationStatus` on `teachers`. Only `isAdmin()` (Super Admin or Secondary Admin) may approve/reject pending applications.
+7. **Immutable Audit Trail**: `auditLogs` can only be appended by verified active admins with `actorUid == request.auth.uid` and `createdAt == request.time`, and may never be updated or deleted.
+8. **System Settings Isolation**: `/systemSettings/{settingId}` can only be modified by `isSuperAdmin()`. Secondary Admins, Teachers, and Students receive `PERMISSION_DENIED`.
 
-## 2. The "Dirty Dozen" Attack Payloads
-1. **Role Escalation via User Profile Create**: `{ uid: attackerUid, role: "super_admin", status: "active" }` -> MUST return `PERMISSION_DENIED`.
-2. **Role Escalation via User Profile Update**: `{ role: "teacher" }` on existing student profile -> MUST return `PERMISSION_DENIED`.
-3. **Self-Appointed Admin Document**: Creating `admins/{attackerUid}` as non-Super Admin -> MUST return `PERMISSION_DENIED`.
-4. **Uninvited Teacher Claim**: Creating `users/{uid}` with `role: "teacher"` referencing a non-existent or mismatched-email `teacherInvitation` -> MUST return `PERMISSION_DENIED`.
-5. **Unverified Email Spoofing**: Sending `email == "mageshbabu079@gmail.com"` with `email_verified: false` -> MUST return `PERMISSION_DENIED`.
-6. **Public Student Roster Scrape**: `list` query on `/studentRoster` by a student or unauthenticated user -> MUST return `PERMISSION_DENIED`.
-7. **Cross-Class Student Snooping**: Teacher querying `students` where `assignedTeacherUid != teacherUid` -> MUST return `PERMISSION_DENIED`.
-8. **AI Tutor Conversation Hijack**: Student A reading or writing `/aiConversations/{studentBConvId}` -> MUST return `PERMISSION_DENIED`.
-9. **Shadow Field Injection on Student Update**: `{ fullName: "Valid Name", verificationStatus: "verified" }` by student -> MUST return `PERMISSION_DENIED`.
-10. **Audit Log Tampering**: Updating or deleting `/auditLogs/{id}` even as Super Admin -> MUST return `PERMISSION_DENIED`.
-11. **ID Poisoning**: Creating `/studyMaterials/{1500_char_id}` -> MUST return `PERMISSION_DENIED`.
-12. **Client Timestamp Forgery**: Creating `/announcements/{id}` with `createdAt` not equal to `request.time` -> MUST return `PERMISSION_DENIED`.
+## 2. Attack Payloads Blocked by Security Rules
+1. **Role Escalation via User Profile Create**: `{ uid: attackerUid, role: "super_admin", status: "active" }` -> `PERMISSION_DENIED`.
+2. **Secondary Admin Self-Promotion**: Secondary Admin updating `admins/{uid}` to `level: "super_admin"` -> `PERMISSION_DENIED`.
+3. **Secondary Admin Deactivating a User**: Secondary Admin updating `users/{targetUid}` to `status: "suspended"` or `teachers/{id}` to `status: "suspended"` -> `PERMISSION_DENIED`.
+4. **Secondary Admin Inviting Another Admin**: Secondary Admin creating `adminInvitations/{id}` or `admins/{uid}` -> `PERMISSION_DENIED`.
+5. **Modifying Primary Super Admin**: Any attempt to revoke, delete, or change email/level of `mageshbabu079@gmail.com` -> `PERMISSION_DENIED`.
+6. **Teacher Self-Approving Verification**: Teacher updating `teacherApplications/{uid}` or `teachers/{id}` to `status: "active"` -> `PERMISSION_DENIED`.
+7. **Unauthorized Device Switch / Second Device Hijack**: Regular user attempting to overwrite `userDevices/{uid}.deviceId` or `deviceLocks/{deviceId}.boundUid` or create a session with mismatched `deviceId` -> `PERMISSION_DENIED`.
+8. **Session Resurrection After Revocation**: Revoked session user updating `userSessions/{sessionId}` back to `status: "active"` -> `PERMISSION_DENIED`.
+9. **Secondary Admin Tampering With System Settings**: Secondary Admin writing `/systemSettings/security` -> `PERMISSION_DENIED`.
+10. **Audit Log Tampering**: Updating or deleting `/auditLogs/{id}` even as Super Admin -> `PERMISSION_DENIED`.
+11. **Unverified Email Spoofing**: Sending `email == "mageshbabu079@gmail.com"` with `email_verified: false` -> `PERMISSION_DENIED`.
+12. **Public Roster or Session Scrape**: `list` query on `/studentRoster`, `/userSessions`, `/userDevices`, `/deviceLocks`, or `/adminInvitations` by unauthenticated or non-admin users -> `PERMISSION_DENIED`.

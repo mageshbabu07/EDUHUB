@@ -185,7 +185,7 @@ export function verifyStudentRosterMatch(input: RosterMatchInput): {
   if (!input.rosterEntry) {
     return {
       matched: false,
-      reason: 'Register number was not found in the authorized student roster. Request submitted for Admin verification.',
+      reason: 'Register number was not found in official college student records. Request submitted for Admin verification.',
     };
   }
   if (input.rosterEntry.status !== 'authorized') {
@@ -194,16 +194,16 @@ export function verifyStudentRosterMatch(input: RosterMatchInput): {
       reason:
         input.rosterEntry.status === 'claimed'
           ? 'This register number has already been claimed by another account.'
-          : 'This roster entry is currently suspended.',
+          : 'This student record is currently suspended.',
     };
   }
   if (input.rosterEntry.registerNumber !== reg || input.rosterEntry.email.toLowerCase() !== email) {
     return {
       matched: false,
-      reason: 'Your verified email does not match the authorized student roster email for this register number.',
+      reason: 'Your verified email does not match the official student email for this register number.',
     };
   }
-  return { matched: true, reason: 'Verified against authorized college student roster.' };
+  return { matched: true, reason: 'Verified against official college student records.' };
 }
 
 export function verifyTeacherInvitationMatch(input: {
@@ -224,10 +224,359 @@ export function verifyTeacherInvitationMatch(input: {
   if (input.invitation.officialEmail.toLowerCase() !== input.userEmail.trim().toLowerCase()) {
     return { valid: false, reason: 'Signed-in email does not match the invited official email address.' };
   }
-  if (input.invitation.inviteCode.trim() !== input.inviteCodeInput.trim()) {
+  if (input.invitation.inviteCode.trim().toUpperCase() !== input.inviteCodeInput.trim().toUpperCase()) {
     return { valid: false, reason: 'Invalid invitation code.' };
   }
   return { valid: true, reason: 'Invitation verified.' };
+}
+
+export interface TeacherInviteLookupCandidate {
+  id: string;
+  teacherRecordId: string;
+  officialEmail: string;
+  fullName: string;
+  employeeId: string;
+  departmentId: string;
+  inviteCode: string;
+  status: 'pending' | 'accepted' | 'revoked' | 'expired';
+  claimedByUid?: string;
+  expiresAtMillis?: number;
+}
+
+export function findAndVerifyTeacherInviteByCode<T extends TeacherInviteLookupCandidate>(input: {
+  userEmail: string;
+  userUid: string;
+  inviteCodeInput: string;
+  invitations: T[];
+  nowMillis?: number;
+}): {
+  valid: boolean;
+  errorCode?: 'empty_code' | 'revoked' | 'already_used' | 'expired' | 'invalid_or_email_mismatch';
+  reason: string;
+  invitation: T | null;
+} {
+  const normalizedCode = input.inviteCodeInput.trim().toUpperCase();
+  const normalizedEmail = input.userEmail.trim().toLowerCase();
+  const nowMillis = input.nowMillis ?? Date.now();
+
+  if (normalizedCode.length < 4) {
+    return {
+      valid: false,
+      errorCode: 'empty_code',
+      reason: 'Please enter the Invitation Code provided by your Admin.',
+      invitation: null,
+    };
+  }
+
+  const emailScopedMatches = input.invitations.filter(
+    (inv) =>
+      inv.officialEmail.trim().toLowerCase() === normalizedEmail &&
+      inv.inviteCode.trim().toUpperCase() === normalizedCode
+  );
+
+  if (emailScopedMatches.length === 0) {
+    return {
+      valid: false,
+      errorCode: 'invalid_or_email_mismatch',
+      reason:
+        'Invalid invitation code or this invitation was issued for a different email address. Confirm your code and sign in with the exact Google email invited by your Admin.',
+      invitation: null,
+    };
+  }
+
+  // Prefer a pending valid record if multiple historical invitations exist
+  const pendingMatch = emailScopedMatches.find((inv) => inv.status === 'pending');
+  const candidate = pendingMatch ?? emailScopedMatches[0];
+
+  if (candidate.status === 'revoked') {
+    return {
+      valid: false,
+      errorCode: 'revoked',
+      reason: 'This invitation code has been revoked by an administrator and can no longer be used.',
+      invitation: null,
+    };
+  }
+
+  if (
+    candidate.status === 'accepted' ||
+    (candidate.claimedByUid && candidate.claimedByUid.length > 0)
+  ) {
+    return {
+      valid: false,
+      errorCode: 'already_used',
+      reason:
+        candidate.claimedByUid && candidate.claimedByUid !== input.userUid
+          ? 'This invitation code has already been claimed by another account.'
+          : 'This invitation code has already been used. Sign in via Teacher Login to access your dashboard.',
+      invitation: null,
+    };
+  }
+
+  if (
+    candidate.status === 'expired' ||
+    (typeof candidate.expiresAtMillis === 'number' && candidate.expiresAtMillis < nowMillis)
+  ) {
+    return {
+      valid: false,
+      errorCode: 'expired',
+      reason: 'This invitation code has expired. Please request a new invitation from your Admin.',
+      invitation: null,
+    };
+  }
+
+  return {
+    valid: true,
+    reason: 'Invitation code verified.',
+    invitation: candidate,
+  };
+}
+
+export function validateEmergencyStudentEdit(input: {
+  fullName: string;
+  registerNumber: string;
+}): {
+  valid: boolean;
+  reason: string;
+  fullName: string;
+  registerNumber: string;
+} {
+  const cleanName = clampString(input.fullName, 120);
+  const rawReg = input.registerNumber.trim();
+  const cleanReg = sanitizeId(rawReg).slice(0, 40);
+
+  if (cleanName.length < 2) {
+    return {
+      valid: false,
+      reason: 'Student full name must be at least 2 characters.',
+      fullName: cleanName,
+      registerNumber: cleanReg,
+    };
+  }
+  if (rawReg.length < 3 || cleanReg.length < 3) {
+    return {
+      valid: false,
+      reason: 'Register number must be at least 3 valid alphanumeric/dash characters.',
+      fullName: cleanName,
+      registerNumber: cleanReg,
+    };
+  }
+  return {
+    valid: true,
+    reason: 'Valid student correction.',
+    fullName: cleanName,
+    registerNumber: cleanReg,
+  };
+}
+
+export function matchTeacherForLogin(input: {
+  userEmail: string;
+  userUid?: string;
+  invitation?: {
+    officialEmail: string;
+    status: 'pending' | 'accepted' | 'revoked';
+  } | null;
+  teacher?: {
+    officialEmail: string;
+    status: 'invited' | 'active' | 'suspended' | 'revoked';
+    uid?: string;
+  } | null;
+}): { verified: boolean; reason: string } {
+  const email = input.userEmail.trim().toLowerCase();
+  if (!email) {
+    return { verified: false, reason: 'Verified institutional email is required.' };
+  }
+  if (input.teacher) {
+    if (input.teacher.status === 'suspended' || input.teacher.status === 'revoked') {
+      return { verified: false, reason: `This teacher account is ${input.teacher.status} by an Admin.` };
+    }
+    if (input.teacher.officialEmail.toLowerCase() !== email) {
+      return { verified: false, reason: 'Email does not match the Admin-invited teacher record.' };
+    }
+    if (input.teacher.uid && input.userUid && input.teacher.uid !== input.userUid) {
+      return { verified: false, reason: 'This teacher record is already linked to a different Google/Auth account.' };
+    }
+    return { verified: true, reason: 'Verified against Admin teacher record.' };
+  }
+  if (input.invitation) {
+    if (input.invitation.status === 'revoked') {
+      return { verified: false, reason: 'This teacher invitation has been revoked by an Admin.' };
+    }
+    if (input.invitation.officialEmail.toLowerCase() !== email) {
+      return { verified: false, reason: 'Email does not match the Admin teacher invitation.' };
+    }
+    return { verified: true, reason: 'Verified against Admin teacher invitation.' };
+  }
+  return {
+    verified: false,
+    reason: 'No Admin-issued teacher invitation found for this email. Only Admins can invite teachers.',
+  };
+}
+
+export function matchStudentRosterForLogin<
+  T extends {
+    registerNumber: string;
+    correctedRegisterNumber?: string;
+    email: string;
+    status: 'authorized' | 'claimed' | 'suspended';
+  },
+>(input: {
+  userEmail: string;
+  rosterEntries: T[];
+}): { matched: boolean; effectiveRegisterNumber?: string; entry?: T; reason: string } {
+  const email = input.userEmail.trim().toLowerCase();
+  const matching = input.rosterEntries.filter((e) => e.email.toLowerCase() === email);
+  if (matching.length === 0) {
+    return {
+      matched: false,
+      reason: 'No pre-authorized Admin allocation found for this email.',
+    };
+  }
+  const authorized = matching.find((e) => e.status === 'authorized');
+  if (authorized) {
+    return {
+      matched: true,
+      entry: authorized,
+      effectiveRegisterNumber: authorized.correctedRegisterNumber || authorized.registerNumber,
+      reason: 'Matched authorized student allocation.',
+    };
+  }
+  const suspended = matching.find((e) => e.status === 'suspended');
+  if (suspended) {
+    return { matched: false, reason: 'This student allocation has been suspended by an Admin.' };
+  }
+  return { matched: false, reason: 'Roster allocation is already claimed.' };
+}
+
+export function findTeacherCleanupTargets(input: {
+  teacher: { id: string; uid?: string; officialEmail: string };
+  invitations: Array<{ id: string; teacherRecordId: string; officialEmail: string }>;
+  classes: Array<{ id: string; assignedTeacherUids: string[] }>;
+  subjects: Array<{ id: string; teacherUid?: string }>;
+  roster: Array<{ registerNumber: string; assignedTeacherId?: string; assignedTeacherUid?: string }>;
+  students: Array<{ uid: string; assignedTeacherId?: string; assignedTeacherUid?: string }>;
+}): {
+  invitationIdsToDelete: string[];
+  classUpdates: Array<{ id: string; nextAssignedTeacherUids: string[] }>;
+  subjectIdsToUnlink: string[];
+  rosterRegsToUnlink: string[];
+  studentUidsToUnlink: string[];
+} {
+  const teacherEmail = input.teacher.officialEmail.trim().toLowerCase();
+  const matchesTeacher = (assignedId?: string, assignedUid?: string) =>
+    assignedId === input.teacher.id || Boolean(input.teacher.uid && assignedUid === input.teacher.uid);
+
+  const invitationIdsToDelete = input.invitations
+    .filter(
+      (inv) =>
+        inv.teacherRecordId === input.teacher.id ||
+        inv.officialEmail.trim().toLowerCase() === teacherEmail
+    )
+    .map((inv) => inv.id);
+
+  const classUpdates = input.teacher.uid
+    ? input.classes
+        .filter((c) => c.assignedTeacherUids.includes(input.teacher.uid as string))
+        .map((c) => ({
+          id: c.id,
+          nextAssignedTeacherUids: c.assignedTeacherUids.filter((u) => u !== input.teacher.uid),
+        }))
+    : [];
+
+  const subjectIdsToUnlink = input.subjects
+    .filter(
+      (s) =>
+        s.teacherUid === input.teacher.id ||
+        Boolean(input.teacher.uid && s.teacherUid === input.teacher.uid)
+    )
+    .map((s) => s.id);
+
+  const rosterRegsToUnlink = input.roster
+    .filter((r) => matchesTeacher(r.assignedTeacherId, r.assignedTeacherUid))
+    .map((r) => r.registerNumber);
+
+  const studentUidsToUnlink = input.students
+    .filter((s) => matchesTeacher(s.assignedTeacherId, s.assignedTeacherUid))
+    .map((s) => s.uid);
+
+  return {
+    invitationIdsToDelete,
+    classUpdates,
+    subjectIdsToUnlink,
+    rosterRegsToUnlink,
+    studentUidsToUnlink,
+  };
+}
+
+export function findStudentCleanupTargets(input: {
+  target: {
+    uid?: string;
+    registerNumber: string;
+    correctedRegisterNumber?: string;
+    email: string;
+    claimedByUid?: string;
+  };
+  roster: Array<{
+    registerNumber: string;
+    correctedRegisterNumber?: string;
+    email: string;
+    claimedByUid?: string;
+  }>;
+  students: Array<{
+    uid: string;
+    registerNumber: string;
+    email: string;
+  }>;
+}): {
+  rosterRegsToDelete: string[];
+  studentUidsToDelete: string[];
+  userUidsToRevoke: string[];
+} {
+  const cleanEmail = input.target.email.trim().toLowerCase();
+  const targetUid = input.target.uid || input.target.claimedByUid || '';
+  const targetRegs = new Set(
+    [input.target.registerNumber, input.target.correctedRegisterNumber].filter(
+      (v): v is string => Boolean(v && v.trim())
+    )
+  );
+
+  const rosterRegsToDelete = Array.from(
+    new Set(
+      input.roster
+        .filter(
+          (r) =>
+            targetRegs.has(r.registerNumber) ||
+            (r.correctedRegisterNumber ? targetRegs.has(r.correctedRegisterNumber) : false) ||
+            (targetUid ? r.claimedByUid === targetUid : false) ||
+            r.email.trim().toLowerCase() === cleanEmail
+        )
+        .map((r) => r.registerNumber)
+        .concat(targetRegs.has(input.target.registerNumber) ? [input.target.registerNumber] : [])
+    )
+  );
+
+  const studentUidsToDelete = Array.from(
+    new Set(
+      input.students
+        .filter(
+          (s) =>
+            (targetUid ? s.uid === targetUid : false) ||
+            targetRegs.has(s.registerNumber) ||
+            s.email.trim().toLowerCase() === cleanEmail
+        )
+        .map((s) => s.uid)
+        .concat(input.target.uid ? [input.target.uid] : [])
+    )
+  );
+
+  const userUidsToRevoke = Array.from(
+    new Set([...studentUidsToDelete, ...(targetUid ? [targetUid] : [])])
+  );
+
+  return {
+    rosterRegsToDelete,
+    studentUidsToDelete,
+    userUidsToRevoke,
+  };
 }
 
 export function hasPortalAccess(
@@ -241,6 +590,356 @@ export function hasPortalAccess(
   if (portal === 'teacher') return role === 'teacher';
   if (portal === 'student') return role === 'student';
   return false;
+}
+
+export function resolveAuthenticatedAccountState(input: {
+  authUid: string;
+  authEmail: string | null | undefined;
+  isBootstrappedSuper: boolean;
+  userProfile?: {
+    uid: string;
+    email: string;
+    role: UserRole;
+    status: AccountStatus;
+    deactivatedReason?: string;
+    deactivatedByUid?: string;
+  } | null;
+  adminRecord?: {
+    uid: string;
+    email: string;
+    level: AdminLevel;
+    status: 'active' | 'revoked';
+    deactivatedReason?: string;
+  } | null;
+  studentRecord?: {
+    uid: string;
+    email: string;
+    verificationStatus: 'pending' | 'verified' | 'rejected' | 'suspended';
+    deactivatedReason?: string;
+  } | null;
+}): {
+  matchedUserProfile: boolean;
+  matchedAdminRecord: boolean;
+  matchedStudentRecord: boolean;
+  resolvedRole: UserRole;
+  resolvedStatus: AccountStatus | null;
+  isDeactivated: boolean;
+  deactivationMessage: string;
+  shouldEnforceDeviceLock: boolean;
+} {
+  const normalizedAuthEmail = (input.authEmail ?? '').trim().toLowerCase();
+
+  const matchedUserProfile = Boolean(
+    input.userProfile &&
+      input.userProfile.uid === input.authUid &&
+      input.userProfile.email.trim().toLowerCase() === normalizedAuthEmail
+  );
+  const matchedAdminRecord = Boolean(
+    input.adminRecord &&
+      input.adminRecord.uid === input.authUid &&
+      input.adminRecord.email.trim().toLowerCase() === normalizedAuthEmail
+  );
+  const matchedStudentRecord = Boolean(
+    input.studentRecord &&
+      input.studentRecord.uid === input.authUid &&
+      input.studentRecord.email.trim().toLowerCase() === normalizedAuthEmail
+  );
+
+  const safeUser = matchedUserProfile ? input.userProfile! : null;
+  const safeAdmin = matchedAdminRecord ? input.adminRecord! : null;
+  const safeStudent = matchedStudentRecord ? input.studentRecord! : null;
+
+  if (input.isBootstrappedSuper) {
+    return {
+      matchedUserProfile,
+      matchedAdminRecord,
+      matchedStudentRecord,
+      resolvedRole: 'super_admin',
+      resolvedStatus: 'active',
+      isDeactivated: false,
+      deactivationMessage: '',
+      shouldEnforceDeviceLock: false,
+    };
+  }
+
+  const isRemovedEnrollmentOnly =
+    safeUser?.role === 'pending' &&
+    safeUser?.status === 'revoked' &&
+    !safeUser?.deactivatedByUid &&
+    !safeAdmin &&
+    safeStudent?.verificationStatus !== 'suspended';
+
+  let resolvedStatus: AccountStatus | null = null;
+  if (safeAdmin?.status === 'revoked') {
+    resolvedStatus = 'revoked';
+  } else if (safeUser?.status === 'suspended') {
+    resolvedStatus = 'suspended';
+  } else if (safeUser?.status === 'revoked' && !isRemovedEnrollmentOnly) {
+    resolvedStatus = 'revoked';
+  } else if (safeStudent?.verificationStatus === 'suspended') {
+    resolvedStatus = 'suspended';
+  } else if (safeAdmin?.status === 'active') {
+    resolvedStatus = 'active';
+  } else if (isRemovedEnrollmentOnly) {
+    resolvedStatus = 'pending';
+  } else if (safeUser) {
+    resolvedStatus = safeUser.status;
+  }
+
+  const resolvedRole: UserRole =
+    safeAdmin?.status === 'active' ? safeAdmin.level : safeUser?.role ?? 'pending';
+
+  const isDeactivated = resolvedStatus === 'suspended' || resolvedStatus === 'revoked';
+  let deactivationMessage = '';
+  if (isDeactivated) {
+    deactivationMessage =
+      safeUser?.deactivatedReason ||
+      safeAdmin?.deactivatedReason ||
+      safeStudent?.deactivatedReason ||
+      'Your account was deactivated by the Super Admin.';
+  }
+
+  return {
+    matchedUserProfile,
+    matchedAdminRecord,
+    matchedStudentRecord,
+    resolvedRole,
+    resolvedStatus,
+    isDeactivated,
+    deactivationMessage,
+    shouldEnforceDeviceLock: resolvedStatus === 'active' && resolvedRole !== 'super_admin',
+  };
+}
+
+export function isPrimarySuperAdminEmail(email: string | null | undefined): boolean {
+  return (email ?? '').trim().toLowerCase() === BOOTSTRAPPED_SUPER_ADMIN_EMAIL.toLowerCase();
+}
+
+export function matchesAdminIdentityUsername(input: {
+  enteredUsername: string;
+  email: string;
+  candidateNames?: Array<string | null | undefined>;
+}): boolean {
+  const target = input.enteredUsername.trim().toLowerCase();
+  if (!target) return false;
+  const emailPrefix = input.email.trim().toLowerCase().split('@')[0] || '';
+  if (emailPrefix && emailPrefix === target) {
+    return true;
+  }
+  return (input.candidateNames ?? []).some(
+    (name) => typeof name === 'string' && name.trim().toLowerCase() === target
+  );
+}
+
+export function canActorManageAccountStatus(
+  actorRole: UserRole | null,
+  targetEmail?: string | null
+): { allowed: boolean; reason: string } {
+  if (actorRole !== 'super_admin') {
+    return {
+      allowed: false,
+      reason: 'Only the Super Admin can deactivate or reactivate user accounts.',
+    };
+  }
+  if (targetEmail && isPrimarySuperAdminEmail(targetEmail)) {
+    return {
+      allowed: false,
+      reason: 'The primary Super Admin account cannot be deactivated or downgraded.',
+    };
+  }
+  return { allowed: true, reason: 'Authorized Super Admin status control.' };
+}
+
+export function canActorManageAdmins(actorRole: UserRole | null): boolean {
+  return actorRole === 'super_admin';
+}
+
+export function canActorModifySystemSettings(actorRole: UserRole | null): boolean {
+  return actorRole === 'super_admin';
+}
+
+export function canSecondaryAdminReviewTeacher(actorRole: UserRole | null): boolean {
+  return actorRole === 'super_admin' || actorRole === 'college_admin';
+}
+
+export function validateDeactivationReason(reason: string): {
+  valid: boolean;
+  reasonText: string;
+  error?: string;
+} {
+  const clean = clampString(reason, 500);
+  if (clean.length < 5) {
+    return {
+      valid: false,
+      reasonText: clean,
+      error: 'Please enter a clear deactivation reason (at least 5 characters) for the audit log.',
+    };
+  }
+  return { valid: true, reasonText: clean };
+}
+
+export function verifyAdminInvitationMatch(input: {
+  userEmail: string;
+  inviteCodeInput: string;
+  invitation?: {
+    officialEmail: string;
+    inviteCode: string;
+    level: 'college_admin';
+    status: 'pending' | 'accepted' | 'revoked';
+  } | null;
+}): { valid: boolean; reason: string } {
+  if (!input.invitation) {
+    return { valid: false, reason: 'No matching Secondary Admin invitation found.' };
+  }
+  if (input.invitation.level !== 'college_admin') {
+    return { valid: false, reason: 'Invalid invitation role level.' };
+  }
+  if (input.invitation.status !== 'pending') {
+    return { valid: false, reason: `Admin invitation is ${input.invitation.status} and cannot be accepted.` };
+  }
+  if (input.invitation.officialEmail.trim().toLowerCase() !== input.userEmail.trim().toLowerCase()) {
+    return {
+      valid: false,
+      reason: 'Your signed-in verified email does not match the invited Secondary Admin email.',
+    };
+  }
+  if (input.invitation.inviteCode.trim() !== input.inviteCodeInput.trim()) {
+    return { valid: false, reason: 'Invalid Secondary Admin invitation code.' };
+  }
+  return { valid: true, reason: 'Secondary Admin invitation verified.' };
+}
+
+export function validateDeviceEnrollment(input: {
+  role: UserRole;
+  existingDeviceId?: string | null;
+  incomingDeviceId: string;
+  deviceLockBoundUid?: string | null;
+  userUid: string;
+  enforceSingleDevice?: boolean;
+}): {
+  allowed: boolean;
+  requiresLockWrite: boolean;
+  reason: string;
+} {
+  if (!input.incomingDeviceId || input.incomingDeviceId.trim().length < 8) {
+    return {
+      allowed: false,
+      requiresLockWrite: false,
+      reason: 'Missing valid server-issued device identifier.',
+    };
+  }
+
+  // Super Admin, verified Students, and verified Teachers are permitted multi-device access
+  if (input.role === 'super_admin' || input.role === 'teacher' || input.role === 'student') {
+    return {
+      allowed: true,
+      requiresLockWrite: false,
+      reason:
+        input.role === 'super_admin'
+          ? 'Super Admin multi-device access permitted.'
+          : 'Verified Student and Teacher multi-device access permitted.',
+    };
+  }
+
+  if (input.enforceSingleDevice === false) {
+    return {
+      allowed: true,
+      requiresLockWrite: false,
+      reason: 'Single-device restriction is currently relaxed by Super Admin policy.',
+    };
+  }
+
+  if (input.deviceLockBoundUid && input.deviceLockBoundUid !== input.userUid) {
+    return {
+      allowed: false,
+      requiresLockWrite: false,
+      reason:
+        'This device is already registered to another EduHub account. Ask the Super Admin to reset that device binding before switching accounts.',
+    };
+  }
+
+  if (input.existingDeviceId && input.existingDeviceId !== input.incomingDeviceId) {
+    return {
+      allowed: false,
+      requiresLockWrite: false,
+      reason:
+        'Your account is already bound to a different registered device. Regular users are limited to one device unless the Super Admin resets your device registration.',
+    };
+  }
+
+  return {
+    allowed: true,
+    requiresLockWrite: !input.deviceLockBoundUid,
+    reason: 'Device enrollment verified.',
+  };
+}
+
+export function isSessionValid(
+  session: {
+    status: 'active' | 'logged_out' | 'revoked';
+    expiresAtMillis: number;
+  } | null | undefined,
+  nowMillis: number = Date.now()
+): { valid: boolean; reason: string } {
+  if (!session) {
+    return { valid: false, reason: 'No active session record found.' };
+  }
+  if (session.status === 'revoked') {
+    return { valid: false, reason: 'This session was remotely revoked by the Super Admin.' };
+  }
+  if (session.status === 'logged_out') {
+    return { valid: false, reason: 'This session has been logged out.' };
+  }
+  if (session.expiresAtMillis <= nowMillis) {
+    return { valid: false, reason: 'Your login session has expired. Please sign in again.' };
+  }
+  return { valid: true, reason: 'Active session verified.' };
+}
+
+export function checkReauthFreshness(
+  authTimeSeconds: number | undefined,
+  nowSeconds: number = Math.floor(Date.now() / 1000),
+  maxAgeSeconds: number = 300
+): { fresh: boolean; ageSeconds: number; reason: string } {
+  if (typeof authTimeSeconds !== 'number' || authTimeSeconds <= 0) {
+    return {
+      fresh: false,
+      ageSeconds: Infinity,
+      reason: 'Missing authentication timestamp. Please reauthenticate.',
+    };
+  }
+  const ageSeconds = Math.max(0, nowSeconds - authTimeSeconds);
+  if (ageSeconds > maxAgeSeconds) {
+    return {
+      fresh: false,
+      ageSeconds,
+      reason: `Reauthentication required (last sign-in was ${Math.round(ageSeconds / 60)} min ago).`,
+    };
+  }
+  return {
+    fresh: true,
+    ageSeconds,
+    reason: 'Recent authentication verified.',
+  };
+}
+
+export function parseCookieHeader(cookieHeader: string | undefined): Record<string, string> {
+  if (!cookieHeader) return {};
+  const cookies: Record<string, string> = {};
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) {
+      try {
+        cookies[key] = decodeURIComponent(val);
+      } catch {
+        cookies[key] = val;
+      }
+    }
+  }
+  return cookies;
 }
 
 export function scoreQuizAttempt(

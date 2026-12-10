@@ -3,12 +3,15 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   limit,
   query,
   serverTimestamp,
   setDoc,
+  updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import {
   AlertCircle,
@@ -16,6 +19,7 @@ import {
   BookOpen,
   CheckCircle2,
   ClipboardList,
+  Edit3,
   FileText,
   LogOut,
   Megaphone,
@@ -29,13 +33,19 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { db, handleFirestoreError, OperationType } from '../firebase';
-import { clampString, hasPortalAccess, sanitizeId } from '../lib/eduhubLogic';
+import {
+  clampString,
+  hasPortalAccess,
+  sanitizeId,
+  validateEmergencyStudentEdit,
+} from '../lib/eduhubLogic';
 import {
   Announcement,
   Assignment,
   Quiz,
   QuizResult,
   StudentRecord,
+  StudentRosterEntry,
   StudyMaterial,
 } from '../types/eduhub';
 import { EduHubLogo } from './EduHubLogo';
@@ -47,8 +57,19 @@ interface TeacherPortalProps {
 type TeacherTab = 'profile' | 'students' | 'materials' | 'announcements' | 'performance';
 
 export function TeacherPortal({ onNavigate }: TeacherPortalProps) {
-  const { authReady, firebaseUser, teacherRecord, effectiveRole, effectiveStatus, logout } =
-    useAuth();
+  const {
+    authReady,
+    profileLoading,
+    firebaseUser,
+    teacherRecord,
+    userDevice,
+    activeSession,
+    deviceBindingError,
+    sessionTerminatedReason,
+    effectiveRole,
+    effectiveStatus,
+    logout,
+  } = useAuth();
 
   const [tab, setTab] = useState<TeacherTab>('students');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -57,11 +78,22 @@ export function TeacherPortal({ onNavigate }: TeacherPortalProps) {
   const [successMsg, setSuccessMsg] = useState('');
 
   const [students, setStudents] = useState<StudentRecord[]>([]);
+  const [allocatedRoster, setAllocatedRoster] = useState<StudentRosterEntry[]>([]);
   const [materials, setMaterials] = useState<StudyMaterial[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [assignments, setAssignments] = useState<Assignment[]>([]);
   const [quizzes, setQuizzes] = useState<Quiz[]>([]);
   const [quizResults, setQuizResults] = useState<QuizResult[]>([]);
+
+  // Emergency Name / Register Number edit state (allocated students only)
+  const [editingTarget, setEditingTarget] = useState<
+    | { kind: 'student'; student: StudentRecord }
+    | { kind: 'roster'; roster: StudentRosterEntry }
+    | null
+  >(null);
+  const [editFullName, setEditFullName] = useState('');
+  const [editRegisterNumber, setEditRegisterNumber] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
 
   // Material form
   const [matTitle, setMatTitle] = useState('');
@@ -93,21 +125,59 @@ export function TeacherPortal({ onNavigate }: TeacherPortalProps) {
   const [quizOptC, setQuizOptC] = useState('');
   const [quizCorrect, setQuizCorrect] = useState(0);
 
-  const isTeacher = hasPortalAccess(effectiveRole, effectiveStatus, 'teacher');
+  const isTeacher =
+    hasPortalAccess(effectiveRole, effectiveStatus, 'teacher') &&
+    (!teacherRecord || (teacherRecord.status === 'active' && teacherRecord.verificationStatus !== 'rejected'));
 
   const loadTeacherData = useCallback(async () => {
     if (!firebaseUser || !isTeacher) return;
     try {
       const uid = firebaseUser.uid;
-      const [sSnap, mSnap, aSnap, asgSnap, qSnap, qrSnap] = await Promise.all([
+      const teacherId = teacherRecord?.id;
+
+      const studentPromises = [
         getDocs(query(collection(db, 'students'), where('assignedTeacherUid', '==', uid), limit(100))),
+      ];
+      const rosterPromises = [
+        getDocs(query(collection(db, 'studentRoster'), where('assignedTeacherUid', '==', uid), limit(100))),
+      ];
+      if (teacherId) {
+        studentPromises.push(
+          getDocs(query(collection(db, 'students'), where('assignedTeacherId', '==', teacherId), limit(100)))
+        );
+        rosterPromises.push(
+          getDocs(query(collection(db, 'studentRoster'), where('assignedTeacherId', '==', teacherId), limit(100)))
+        );
+      }
+
+      const [studentSnaps, rosterSnaps, mSnap, aSnap, asgSnap, qSnap, qrSnap] = await Promise.all([
+        Promise.all(studentPromises),
+        Promise.all(rosterPromises),
         getDocs(query(collection(db, 'studyMaterials'), where('authorUid', '==', uid), limit(100))),
         getDocs(query(collection(db, 'announcements'), where('authorUid', '==', uid), limit(100))),
         getDocs(query(collection(db, 'assignments'), where('authorUid', '==', uid), limit(100))),
         getDocs(query(collection(db, 'quizzes'), where('authorUid', '==', uid), limit(100))),
         getDocs(query(collection(db, 'quizResults'), where('teacherUid', '==', uid), limit(100))),
       ]);
-      setStudents(sSnap.docs.map((d) => d.data() as StudentRecord));
+
+      const mergedStudents = new Map<string, StudentRecord>();
+      studentSnaps.forEach((snap) => {
+        snap.docs.forEach((d) => {
+          const rec = d.data() as StudentRecord;
+          mergedStudents.set(rec.uid, rec);
+        });
+      });
+      setStudents(Array.from(mergedStudents.values()));
+
+      const mergedRoster = new Map<string, StudentRosterEntry>();
+      rosterSnaps.forEach((snap) => {
+        snap.docs.forEach((d) => {
+          const rec = d.data() as StudentRosterEntry;
+          mergedRoster.set(rec.registerNumber, rec);
+        });
+      });
+      setAllocatedRoster(Array.from(mergedRoster.values()));
+
       setMaterials(mSnap.docs.map((d) => d.data() as StudyMaterial));
       setAnnouncements(aSnap.docs.map((d) => d.data() as Announcement));
       setAssignments(asgSnap.docs.map((d) => d.data() as Assignment));
@@ -136,6 +206,111 @@ export function TeacherPortal({ onNavigate }: TeacherPortalProps) {
       loadTeacherData();
     }
   }, [authReady, firebaseUser, isTeacher, loadTeacherData]);
+
+  const handleVerifyAllocatedStudent = async (
+    student: StudentRecord,
+    decision: 'verified' | 'rejected'
+  ) => {
+    if (!firebaseUser) return;
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const userRef = doc(db, 'users', student.uid);
+      const userSnap = await getDoc(userRef);
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'students', student.uid), {
+        verificationStatus: decision,
+        assignedTeacherUid: student.assignedTeacherUid || firebaseUser.uid,
+        updatedAt: serverTimestamp(),
+      });
+      if (userSnap.exists()) {
+        batch.update(userRef, {
+          role: decision === 'verified' ? 'student' : 'pending',
+          status: decision === 'verified' ? 'active' : 'pending',
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+      setSuccessMsg(
+        decision === 'verified'
+          ? `Verified student ${student.fullName} (${student.registerNumber}). They can now enter the Student Portal.`
+          : `Marked student ${student.fullName} as rejected.`
+      );
+      await loadTeacherData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to update student verification.');
+    }
+  };
+
+  const openEmergencyEditStudent = (student: StudentRecord) => {
+    setEditingTarget({ kind: 'student', student });
+    setEditFullName(student.fullName);
+    setEditRegisterNumber(student.registerNumber);
+    setErrorMsg('');
+    setSuccessMsg('');
+  };
+
+  const openEmergencyEditRoster = (roster: StudentRosterEntry) => {
+    setEditingTarget({ kind: 'roster', roster });
+    setEditFullName(roster.fullName);
+    setEditRegisterNumber(roster.correctedRegisterNumber || roster.registerNumber);
+    setErrorMsg('');
+    setSuccessMsg('');
+  };
+
+  const handleSaveEmergencyEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!firebaseUser || !editingTarget) return;
+    setErrorMsg('');
+    setSuccessMsg('');
+
+    const check = validateEmergencyStudentEdit({
+      fullName: editFullName,
+      registerNumber: editRegisterNumber,
+    });
+    if (!check.valid) {
+      setErrorMsg(check.reason);
+      return;
+    }
+
+    setSavingEdit(true);
+    try {
+      if (editingTarget.kind === 'student') {
+        const { student } = editingTarget;
+        const userRef = doc(db, 'users', student.uid);
+        const userSnap = await getDoc(userRef);
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'students', student.uid), {
+          fullName: check.fullName,
+          registerNumber: check.registerNumber,
+          updatedAt: serverTimestamp(),
+        });
+        if (userSnap.exists()) {
+          batch.update(userRef, {
+            fullName: check.fullName,
+            registerNumber: check.registerNumber,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+        setSuccessMsg(`Updated name/register number for ${check.fullName} (${check.registerNumber}).`);
+      } else {
+        const { roster } = editingTarget;
+        await updateDoc(doc(db, 'studentRoster', roster.registerNumber), {
+          fullName: check.fullName,
+          correctedRegisterNumber: check.registerNumber,
+          updatedAt: serverTimestamp(),
+        });
+        setSuccessMsg(`Updated roster name/register number for ${check.fullName} (${check.registerNumber}).`);
+      }
+      setEditingTarget(null);
+      await loadTeacherData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to save emergency student update.');
+    } finally {
+      setSavingEdit(false);
+    }
+  };
 
   const handleUploadMaterial = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -295,7 +470,7 @@ export function TeacherPortal({ onNavigate }: TeacherPortalProps) {
     }
   };
 
-  if (!authReady) {
+  if (!authReady || profileLoading) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
         <p className="text-sm text-slate-600">Loading Teacher Portal...</p>
@@ -312,14 +487,16 @@ export function TeacherPortal({ onNavigate }: TeacherPortalProps) {
             Teacher Portal Access Required
           </h1>
           <p className="mt-2 text-sm text-slate-600">
-            {firebaseUser
-              ? `Signed in as ${firebaseUser.email}. Only active teachers verified through an official Admin invitation can access the Teacher Portal.`
-              : 'Please sign in with your invited faculty account or claim your invitation.'}
+            {deviceBindingError ||
+              sessionTerminatedReason ||
+              (firebaseUser
+                ? `Signed in as ${firebaseUser.email}. Only active teachers verified through an official Admin invitation or approved verification request can access the Teacher Portal.`
+                : 'Please sign in with your invited faculty account or claim your invitation.')}
           </p>
           <div className="mt-5 flex flex-wrap gap-3">
             <button
               type="button"
-              onClick={() => onNavigate(firebaseUser ? '/register' : '/login')}
+              onClick={() => onNavigate(firebaseUser ? '/register' : '/')}
               className="px-4 py-2 text-sm font-medium text-white bg-sky-900 rounded-lg hover:bg-sky-800"
             >
               {firebaseUser ? 'Claim Teacher Invitation' : 'Sign In'}
@@ -329,7 +506,7 @@ export function TeacherPortal({ onNavigate }: TeacherPortalProps) {
               onClick={() => onNavigate('/')}
               className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100"
             >
-              Home
+              Back to Login
             </button>
           </div>
         </div>
@@ -492,57 +669,232 @@ export function TeacherPortal({ onNavigate }: TeacherPortalProps) {
                   <p className="font-mono text-slate-900">{teacherRecord?.assignedClassIds.join(', ') || 'None assigned'}</p>
                 </div>
               </div>
+
+              <div className="pt-4 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
+                <div>
+                  <p className="text-xs text-slate-500">Registered Device (Single-Device Lock)</p>
+                  <p className="font-medium text-slate-900">
+                    {userDevice?.deviceLabel || activeSession?.deviceLabel || 'Enrolled on sign-in'}
+                  </p>
+                  <p className="text-xs font-mono text-slate-500">
+                    {userDevice?.deviceId || activeSession?.deviceId || 'N/A'}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs text-slate-500">Active Session</p>
+                  <p className="font-medium text-emerald-700">
+                    {activeSession ? `Active (${activeSession.status})` : 'Verified'}
+                  </p>
+                  <p className="text-xs font-mono text-slate-500">
+                    {activeSession?.id || 'session_active'}
+                  </p>
+                </div>
+              </div>
             </div>
           )}
 
-          {tab === 'students' && (
-            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-              <div className="p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <h2 className="text-base font-semibold text-slate-900">Assigned Students</h2>
-                  <p className="text-xs text-slate-500">Showing only students assigned to you.</p>
-                </div>
-                <div className="relative">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-                  <input
-                    type="text"
-                    value={studentSearch}
-                    onChange={(e) => setStudentSearch(e.target.value)}
-                    placeholder="Search name or register no."
-                    className="pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg"
-                  />
+          {tab === 'students' && (() => {
+            const q = studentSearch.trim().toLowerCase();
+            const unclaimedAllocatedRoster = allocatedRoster.filter((r) => {
+              const effectiveReg = (r.correctedRegisterNumber || r.registerNumber).toLowerCase();
+              const alreadyRegistered = students.some(
+                (s) =>
+                  s.email.toLowerCase() === r.email.toLowerCase() ||
+                  s.registerNumber.toLowerCase() === effectiveReg
+              );
+              if (alreadyRegistered) return false;
+              if (!q) return true;
+              return (
+                r.fullName.toLowerCase().includes(q) ||
+                effectiveReg.includes(q) ||
+                r.registerNumber.toLowerCase().includes(q)
+              );
+            });
+
+            return (
+              <div className="space-y-6">
+                {editingTarget && (
+                  <form
+                    onSubmit={handleSaveEmergencyEdit}
+                    className="bg-amber-50/70 border border-amber-200 rounded-xl p-5 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-semibold text-slate-900">
+                          Emergency Correction · Student Name &amp; Register Number
+                        </h3>
+                        <p className="text-xs text-slate-600">
+                          Fix an Admin entry typo for this allocated student. Student allocation and class assignments remain Admin-only.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setEditingTarget(null)}
+                        className="text-xs font-medium text-slate-600 hover:text-slate-900"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label htmlFor="edit-student-name" className="block text-xs font-medium text-slate-700">
+                          Student Full Name
+                        </label>
+                        <input
+                          id="edit-student-name"
+                          type="text"
+                          value={editFullName}
+                          onChange={(e) => setEditFullName(e.target.value)}
+                          required
+                          className="mt-1 w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="edit-student-reg" className="block text-xs font-medium text-slate-700">
+                          Register Number
+                        </label>
+                        <input
+                          id="edit-student-reg"
+                          type="text"
+                          value={editRegisterNumber}
+                          onChange={(e) => setEditRegisterNumber(e.target.value)}
+                          required
+                          className="mt-1 w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={savingEdit}
+                      className="px-4 py-2 text-xs font-medium text-white bg-sky-900 rounded-lg hover:bg-sky-800 disabled:opacity-60"
+                    >
+                      {savingEdit ? 'Saving...' : 'Save Emergency Correction'}
+                    </button>
+                  </form>
+                )}
+
+                <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                  <div className="p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-base font-semibold text-slate-900">
+                        Allocated Students &amp; Verification
+                      </h2>
+                      <p className="text-xs text-slate-500">
+                        Verify students allocated to you by the Admin. For emergencies, you may edit Name or Register Number; only Admins can allocate students.
+                      </p>
+                    </div>
+                    <div className="relative">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                      <input
+                        type="text"
+                        value={studentSearch}
+                        onChange={(e) => setStudentSearch(e.target.value)}
+                        placeholder="Search name or register no."
+                        className="pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                  </div>
+                  {filteredStudents.length === 0 && unclaimedAllocatedRoster.length === 0 ? (
+                    <p className="p-6 text-sm text-slate-500">
+                      No allocated students match your search yet. Admins allocate students to you from the Admin Portal.
+                    </p>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-sm">
+                        <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+                          <tr>
+                            <th className="py-3 px-4 font-medium">Register No.</th>
+                            <th className="py-3 px-4 font-medium">Student Name</th>
+                            <th className="py-3 px-4 font-medium">Class</th>
+                            <th className="py-3 px-4 font-medium">Status</th>
+                            <th className="py-3 px-4 font-medium text-right">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200">
+                          {filteredStudents.map((s) => (
+                            <tr key={s.uid} className="hover:bg-slate-50">
+                              <td className="py-3 px-4 font-mono text-xs tabular-nums">{s.registerNumber}</td>
+                              <td className="py-3 px-4">
+                                <p className="font-medium text-slate-900">{s.fullName}</p>
+                                <p className="text-xs text-slate-500">{s.email}</p>
+                              </td>
+                              <td className="py-3 px-4 font-mono text-xs">{s.classId}</td>
+                              <td className="py-3 px-4 text-xs font-medium">
+                                <span
+                                  className={
+                                    s.verificationStatus === 'verified'
+                                      ? 'text-emerald-700'
+                                      : s.verificationStatus === 'pending'
+                                        ? 'text-amber-700'
+                                        : 'text-red-700'
+                                  }
+                                >
+                                  {s.verificationStatus}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 text-right space-x-3 whitespace-nowrap">
+                                {s.verificationStatus === 'pending' && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleVerifyAllocatedStudent(s, 'verified')}
+                                      className="text-xs font-medium text-emerald-700 hover:underline"
+                                    >
+                                      Verify Student
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleVerifyAllocatedStudent(s, 'rejected')}
+                                      className="text-xs font-medium text-red-700 hover:underline"
+                                    >
+                                      Reject
+                                    </button>
+                                  </>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => openEmergencyEditStudent(s)}
+                                  className="inline-flex items-center gap-1 text-xs font-medium text-sky-900 hover:underline"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                  Edit Name / Reg No.
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                          {unclaimedAllocatedRoster.map((r) => (
+                            <tr key={`roster-${r.registerNumber}`} className="bg-slate-50/40 hover:bg-slate-50">
+                              <td className="py-3 px-4 font-mono text-xs tabular-nums">
+                                {r.correctedRegisterNumber || r.registerNumber}
+                              </td>
+                              <td className="py-3 px-4">
+                                <p className="font-medium text-slate-900">{r.fullName}</p>
+                                <p className="text-xs text-slate-500">{r.email}</p>
+                              </td>
+                              <td className="py-3 px-4 font-mono text-xs">{r.classId}</td>
+                              <td className="py-3 px-4 text-xs font-medium text-sky-900">
+                                Allocated ({r.status})
+                              </td>
+                              <td className="py-3 px-4 text-right whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => openEmergencyEditRoster(r)}
+                                  className="inline-flex items-center gap-1 text-xs font-medium text-sky-900 hover:underline"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                  Edit Name / Reg No.
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </div>
               </div>
-              {filteredStudents.length === 0 ? (
-                <p className="p-6 text-sm text-slate-500">
-                  No assigned students match your search yet.
-                </p>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-sm">
-                    <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
-                      <tr>
-                        <th className="py-3 px-4 font-medium">Register No.</th>
-                        <th className="py-3 px-4 font-medium">Student Name</th>
-                        <th className="py-3 px-4 font-medium">Class</th>
-                        <th className="py-3 px-4 font-medium">Status</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-200">
-                      {filteredStudents.map((s) => (
-                        <tr key={s.uid} className="hover:bg-slate-50">
-                          <td className="py-3 px-4 font-mono text-xs tabular-nums">{s.registerNumber}</td>
-                          <td className="py-3 px-4 font-medium text-slate-900">{s.fullName}</td>
-                          <td className="py-3 px-4 font-mono text-xs">{s.classId}</td>
-                          <td className="py-3 px-4 text-xs text-emerald-700 font-medium">{s.verificationStatus}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          )}
+            );
+          })()}
 
           {tab === 'materials' && (
             <div className="space-y-6">

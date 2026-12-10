@@ -11,6 +11,13 @@ export interface UserProfile {
   classId?: string;
   invitationId?: string;
   registerNumber?: string;
+  teacherRecordId?: string;
+  deactivatedReason?: string;
+  deactivatedAt?: Timestamp;
+  deactivatedByUid?: string;
+  deactivatedByEmail?: string;
+  reactivatedAt?: Timestamp;
+  reactivatedByUid?: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -23,6 +30,24 @@ export interface AdminRecord {
   adminType: AdminType;
   status: 'active' | 'revoked';
   appointedByUid: string;
+  invitationId?: string;
+  deactivatedReason?: string;
+  deactivatedAt?: Timestamp;
+  deactivatedByUid?: string;
+  deactivatedByEmail?: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface AdminInvitation {
+  id: string;
+  officialEmail: string;
+  fullName: string;
+  level: 'college_admin';
+  inviteCode: string;
+  status: 'pending' | 'accepted' | 'revoked';
+  claimedByUid?: string;
+  createdByUid: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -69,6 +94,25 @@ export interface TeacherRecord {
   assignedSubjects: string[];
   assignedClassIds: string[];
   status: 'invited' | 'active' | 'suspended' | 'revoked';
+  verificationStatus?: 'pending' | 'approved' | 'rejected';
+  verifiedByUid?: string;
+  deactivatedReason?: string;
+  deactivatedAt?: Timestamp;
+  deactivatedByUid?: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface TeacherApplication {
+  uid: string;
+  fullName: string;
+  officialEmail: string;
+  employeeId: string;
+  departmentId: string;
+  requestedSubjects?: string;
+  status: 'pending' | 'approved' | 'rejected';
+  reviewedByUid?: string;
+  reviewNotes?: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -90,10 +134,12 @@ export interface TeacherInvitation {
 
 export interface StudentRosterEntry {
   registerNumber: string;
+  correctedRegisterNumber?: string;
   fullName: string;
   email: string;
   departmentId: string;
   classId: string;
+  assignedTeacherId?: string;
   assignedTeacherUid?: string;
   assignedTeacherName?: string;
   status: 'authorized' | 'claimed' | 'suspended';
@@ -109,10 +155,66 @@ export interface StudentRecord {
   email: string;
   departmentId: string;
   classId: string;
+  assignedTeacherId?: string;
   assignedTeacherUid?: string;
   assignedTeacherName?: string;
   verificationStatus: 'pending' | 'verified' | 'rejected' | 'suspended';
+  deactivatedReason?: string;
+  deactivatedAt?: Timestamp;
+  deactivatedByUid?: string;
   createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface UserDevice {
+  uid: string;
+  email: string;
+  role: UserRole;
+  deviceId: string;
+  deviceLabel: string;
+  platform?: string;
+  browser?: string;
+  status: 'active' | 'reset';
+  registeredAt?: Timestamp;
+  lastSeenAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface DeviceLock {
+  deviceId: string;
+  boundUid: string;
+  role: 'college_admin' | 'teacher' | 'student' | 'pending';
+  lockedAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface UserSession {
+  id: string;
+  uid: string;
+  email: string;
+  role: UserRole;
+  deviceId: string;
+  deviceLabel: string;
+  platform?: string;
+  browser?: string;
+  status: 'active' | 'logged_out' | 'revoked';
+  expiresAtMillis: number;
+  revokedByUid?: string;
+  revokeReason?: string;
+  revokedAt?: Timestamp;
+  createdAt?: Timestamp;
+  lastActiveAt?: Timestamp;
+}
+
+export interface SystemSecuritySettings {
+  id: string;
+  enforceSingleDeviceForRegularUsers: boolean;
+  sessionTimeoutMinutes: number;
+  requireReauthForSensitiveActions: boolean;
+  allowTeacherApplications: boolean;
+  allowOpenStudentRegistration: boolean;
+  updatedByUid: string;
+  updatedByEmail?: string;
   updatedAt?: Timestamp;
 }
 

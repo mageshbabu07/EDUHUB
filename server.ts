@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import rateLimit from 'express-rate-limit';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
@@ -10,12 +11,67 @@ import { getAuth } from 'firebase-admin/auth';
 import {
   AI_TUTOR_SYSTEM_INSTRUCTION,
   BOOTSTRAPPED_SUPER_ADMIN_EMAIL,
+  checkReauthFreshness,
   clampString,
   extractResearchProgressAndReport,
+  parseCookieHeader,
 } from './src/lib/eduhubLogic.ts';
 import type { InteractionStepLike } from './src/lib/eduhubLogic.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
+const DEVICE_COOKIE_NAME = 'eduhub_device_id';
+const DEVICE_HMAC_KEY =
+  process.env.DEVICE_HMAC_SECRET || crypto.randomBytes(32).toString('hex');
+
+function signDeviceId(deviceId: string): string {
+  const sig = crypto.createHmac('sha256', DEVICE_HMAC_KEY).update(deviceId).digest('hex');
+  return `${deviceId}.${sig}`;
+}
+
+function verifySignedDeviceCookie(rawCookie: string | undefined): string | null {
+  if (!rawCookie) return null;
+  const dotIdx = rawCookie.indexOf('.');
+  if (dotIdx <= 8) return null;
+  const deviceId = rawCookie.slice(0, dotIdx);
+  const sigHex = rawCookie.slice(dotIdx + 1);
+  if (!/^dev_[a-f0-9]{24}$/.test(deviceId) || !/^[a-f0-9]{64}$/.test(sigHex)) {
+    return null;
+  }
+  const expectedSig = crypto.createHmac('sha256', DEVICE_HMAC_KEY).update(deviceId).digest('hex');
+  const a = Buffer.from(sigHex, 'hex');
+  const b = Buffer.from(expectedSig, 'hex');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return null;
+  }
+  return deviceId;
+}
+
+function parseUserAgentSummary(userAgentRaw: string | undefined): {
+  platform: string;
+  browser: string;
+  deviceLabel: string;
+} {
+  const ua = userAgentRaw || '';
+  let platform = 'Desktop';
+  if (/iPhone/i.test(ua)) platform = 'iPhone (iOS)';
+  else if (/iPad/i.test(ua)) platform = 'iPad (iPadOS)';
+  else if (/Android/i.test(ua)) platform = 'Android';
+  else if (/Mac OS X|Macintosh/i.test(ua)) platform = 'macOS';
+  else if (/Windows/i.test(ua)) platform = 'Windows';
+  else if (/Linux|X11/i.test(ua)) platform = 'Linux';
+
+  let browser = 'Browser';
+  if (/Edg\//i.test(ua)) browser = 'Edge';
+  else if (/Chrome\//i.test(ua) && !/Chromium/i.test(ua)) browser = 'Chrome';
+  else if (/Firefox\//i.test(ua)) browser = 'Firefox';
+  else if (/Safari\//i.test(ua) && !/Chrome/i.test(ua)) browser = 'Safari';
+
+  return {
+    platform: clampString(platform, 80),
+    browser: clampString(browser, 80),
+    deviceLabel: clampString(`${platform} · ${browser}`, 120),
+  };
+}
 
 function loadFirebaseProjectId(): string | null {
   const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
@@ -60,6 +116,7 @@ interface AuthenticatedRequest extends Request {
     uid: string;
     email: string;
     emailVerified: boolean;
+    authTime?: number;
     claims: Record<string, unknown>;
   };
 }
@@ -89,6 +146,7 @@ async function requireFirebaseAuth(req: AuthenticatedRequest, res: Response, nex
       uid: decoded.uid,
       email: decoded.email || '',
       emailVerified: true,
+      authTime: typeof decoded.auth_time === 'number' ? decoded.auth_time : undefined,
       claims: decoded as unknown as Record<string, unknown>,
     };
     next();
@@ -144,6 +202,93 @@ async function startServer() {
     res.json({ ok: true, service: 'eduhub-api', firebaseConfigured: Boolean(projectId) });
   });
 
+  // Server-managed device context backed by an HttpOnly HMAC-signed cookie
+  app.post('/api/security/device-context', (req: Request, res: Response) => {
+    const cookies = parseCookieHeader(req.headers.cookie);
+    let deviceId = verifySignedDeviceCookie(cookies[DEVICE_COOKIE_NAME]);
+    let newlyIssued = false;
+
+    if (!deviceId) {
+      deviceId = `dev_${crypto.randomBytes(12).toString('hex')}`;
+      newlyIssued = true;
+    }
+
+    const signedCookieValue = encodeURIComponent(signDeviceId(deviceId));
+    const isHttps =
+      req.secure || req.headers['x-forwarded-proto'] === 'https' || process.env.NODE_ENV === 'production';
+    const cookieAttributes = isHttps
+      ? 'Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=None; Partitioned'
+      : 'Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax';
+    res.setHeader('Set-Cookie', `${DEVICE_COOKIE_NAME}=${signedCookieValue}; ${cookieAttributes}`);
+
+    const summary = parseUserAgentSummary(req.headers['user-agent']);
+    res.json({
+      deviceId,
+      newlyIssued,
+      platform: summary.platform,
+      browser: summary.browser,
+      deviceLabel: summary.deviceLabel,
+      storageMechanism: 'http_only_signed_cookie',
+    });
+  });
+
+  // Verify recent Firebase ID token auth_time before sensitive Super Admin security actions
+  app.post('/api/security/verify-reauth', requireFirebaseAuth, (req: AuthenticatedRequest, res: Response) => {
+    const authUser = req.authUser;
+    if (!authUser) {
+      res.status(401).json({ verified: false, error: 'Authentication required.' });
+      return;
+    }
+    const maxAgeSecondsRaw = Number(req.body?.maxAgeSeconds);
+    const maxAgeSeconds = Number.isFinite(maxAgeSecondsRaw) && maxAgeSecondsRaw >= 30 && maxAgeSecondsRaw <= 1800
+      ? maxAgeSecondsRaw
+      : 300;
+    const check = checkReauthFreshness(authUser.authTime, Math.floor(Date.now() / 1000), maxAgeSeconds);
+    if (!check.fresh) {
+      res.status(403).json({
+        verified: false,
+        requiresReauth: true,
+        ageSeconds: check.ageSeconds,
+        error: check.reason,
+      });
+      return;
+    }
+    res.json({
+      verified: true,
+      requiresReauth: false,
+      authTime: authUser.authTime,
+      ageSeconds: check.ageSeconds,
+    });
+  });
+
+  // Backend email verification using Firebase ID token (verifies email_verified + expected email match)
+  app.post('/api/auth/verify-email', requireFirebaseAuth, (req: AuthenticatedRequest, res: Response) => {
+    const authUser = req.authUser;
+    if (!authUser) {
+      res.status(401).json({ verified: false, error: 'Authentication required.' });
+      return;
+    }
+
+    const expectedEmailRaw = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const tokenEmail = authUser.email.trim().toLowerCase();
+
+    if (expectedEmailRaw && expectedEmailRaw !== tokenEmail) {
+      res.status(403).json({
+        verified: false,
+        error: `Verified account email (${tokenEmail}) does not match the entered email (${expectedEmailRaw}).`,
+      });
+      return;
+    }
+
+    res.json({
+      verified: true,
+      uid: authUser.uid,
+      email: tokenEmail,
+      emailVerified: authUser.emailVerified,
+      authTime: authUser.authTime,
+    });
+  });
+
   // Backend Admin Portal authorization verification (custom claims + verified developer bootstrap)
   app.post('/api/admin/verify-session', requireFirebaseAuth, (req: AuthenticatedRequest, res: Response) => {
     const authUser = req.authUser;
@@ -182,11 +327,14 @@ async function startServer() {
       return;
     }
 
-    res.status(403).json({
+    // Secondary Admins are authorized in Firestore (admins/{uid}); keep authorized=false
+    // for custom-claim verification without returning a misleading 403 HTTP error.
+    res.json({
       authorized: false,
       adminLevel: null,
-      verificationSource: 'none',
-      error: 'Access denied. Administrator custom claims or active Admin authorization are required.',
+      verificationSource: 'firestore_registry_required',
+      uid: authUser.uid,
+      email: authUser.email,
     });
   });
 

@@ -12,6 +12,15 @@
         "status": { "type": "string", "enum": ["active", "pending", "suspended", "revoked"] },
         "departmentId": { "type": "string", "maxLength": 128 },
         "classId": { "type": "string", "maxLength": 128 },
+        "invitationId": { "type": "string", "maxLength": 128 },
+        "registerNumber": { "type": "string", "maxLength": 40 },
+        "teacherRecordId": { "type": "string", "maxLength": 128 },
+        "deactivatedReason": { "type": "string", "maxLength": 500 },
+        "deactivatedAt": { "type": "string", "format": "date-time" },
+        "deactivatedByUid": { "type": "string", "maxLength": 128 },
+        "deactivatedByEmail": { "type": "string", "maxLength": 200 },
+        "reactivatedAt": { "type": "string", "format": "date-time" },
+        "reactivatedByUid": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -19,7 +28,7 @@
     },
     "AdminRecord": {
       "title": "AdminRecord",
-      "description": "Privileged administrator record distinguishing developer maintenance Super Admin from College Admins.",
+      "description": "Privileged administrator record distinguishing primary Super Admin from Secondary Admins.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -29,10 +38,33 @@
         "adminType": { "type": "string", "enum": ["developer_maintenance", "college_appointed"] },
         "status": { "type": "string", "enum": ["active", "revoked"] },
         "appointedByUid": { "type": "string", "maxLength": 128 },
+        "invitationId": { "type": "string", "maxLength": 128 },
+        "deactivatedReason": { "type": "string", "maxLength": 500 },
+        "deactivatedAt": { "type": "string", "format": "date-time" },
+        "deactivatedByUid": { "type": "string", "maxLength": 128 },
+        "deactivatedByEmail": { "type": "string", "maxLength": 200 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "email", "fullName", "level", "adminType", "status", "appointedByUid", "createdAt", "updatedAt"]
+    },
+    "AdminInvitation": {
+      "title": "AdminInvitation",
+      "description": "Super Admin-issued invitation granting Secondary Admin role after verified email acceptance.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "officialEmail": { "type": "string", "format": "email", "maxLength": 200 },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "level": { "type": "string", "enum": ["college_admin"] },
+        "inviteCode": { "type": "string", "minLength": 6, "maxLength": 64 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "revoked"] },
+        "claimedByUid": { "type": "string", "maxLength": 128 },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "officialEmail", "fullName", "level", "inviteCode", "status", "createdByUid", "createdAt", "updatedAt"]
     },
     "Department": {
       "title": "Department",
@@ -95,10 +127,34 @@
         "assignedSubjects": { "type": "array" },
         "assignedClassIds": { "type": "array" },
         "status": { "type": "string", "enum": ["invited", "active", "suspended", "revoked"] },
+        "verificationStatus": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "verifiedByUid": { "type": "string", "maxLength": 128 },
+        "deactivatedReason": { "type": "string", "maxLength": 500 },
+        "deactivatedAt": { "type": "string", "format": "date-time" },
+        "deactivatedByUid": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "employeeId", "fullName", "officialEmail", "departmentId", "assignedSubjects", "assignedClassIds", "status", "createdAt", "updatedAt"]
+    },
+    "TeacherApplication": {
+      "title": "TeacherApplication",
+      "description": "Pending faculty verification request awaiting Admin approval or rejection.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "officialEmail": { "type": "string", "format": "email", "maxLength": 200 },
+        "employeeId": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "departmentId": { "type": "string", "maxLength": 128 },
+        "requestedSubjects": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reviewedByUid": { "type": "string", "maxLength": 128 },
+        "reviewNotes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "fullName", "officialEmail", "employeeId", "departmentId", "status", "createdAt", "updatedAt"]
     },
     "TeacherInvitation": {
       "title": "TeacherInvitation",
@@ -126,10 +182,12 @@
       "type": "object",
       "properties": {
         "registerNumber": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "correctedRegisterNumber": { "type": "string", "maxLength": 40 },
         "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
         "email": { "type": "string", "format": "email", "maxLength": 200 },
         "departmentId": { "type": "string", "maxLength": 128 },
         "classId": { "type": "string", "maxLength": 128 },
+        "assignedTeacherId": { "type": "string", "maxLength": 128 },
         "assignedTeacherUid": { "type": "string", "maxLength": 128 },
         "assignedTeacherName": { "type": "string", "maxLength": 120 },
         "status": { "type": "string", "enum": ["authorized", "claimed", "suspended"] },
@@ -150,9 +208,13 @@
         "email": { "type": "string", "format": "email", "maxLength": 200 },
         "departmentId": { "type": "string", "maxLength": 128 },
         "classId": { "type": "string", "maxLength": 128 },
+        "assignedTeacherId": { "type": "string", "maxLength": 128 },
         "assignedTeacherUid": { "type": "string", "maxLength": 128 },
         "assignedTeacherName": { "type": "string", "maxLength": 120 },
         "verificationStatus": { "type": "string", "enum": ["pending", "verified", "rejected", "suspended"] },
+        "deactivatedReason": { "type": "string", "maxLength": 500 },
+        "deactivatedAt": { "type": "string", "format": "date-time" },
+        "deactivatedByUid": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -323,18 +385,96 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "actorUid", "actorEmail", "action", "targetType", "targetId", "summary", "createdAt"]
+    },
+    "UserDevice": {
+      "title": "UserDevice",
+      "description": "Single bound device registration per regular user account.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "role": { "type": "string", "enum": ["super_admin", "college_admin", "teacher", "student", "pending"] },
+        "deviceId": { "type": "string", "minLength": 8, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deviceLabel": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "platform": { "type": "string", "maxLength": 80 },
+        "browser": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["active", "reset"] },
+        "registeredAt": { "type": "string", "format": "date-time" },
+        "lastSeenAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "deviceId", "deviceLabel", "status", "registeredAt", "lastSeenAt", "updatedAt"]
+    },
+    "DeviceLock": {
+      "title": "DeviceLock",
+      "description": "Enforces one account per registered browser device ID without storing PII.",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string", "minLength": 8, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "boundUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["college_admin", "teacher", "student", "pending"] },
+        "lockedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["deviceId", "boundUid", "role", "lockedAt", "updatedAt"]
+    },
+    "UserSession": {
+      "title": "UserSession",
+      "description": "Tracked login session enabling Super Admin monitoring and remote individual revocation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 8, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "role": { "type": "string", "enum": ["super_admin", "college_admin", "teacher", "student", "pending"] },
+        "deviceId": { "type": "string", "minLength": 8, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deviceLabel": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "platform": { "type": "string", "maxLength": 80 },
+        "browser": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["active", "logged_out", "revoked"] },
+        "expiresAtMillis": { "type": "number" },
+        "revokedByUid": { "type": "string", "maxLength": 128 },
+        "revokeReason": { "type": "string", "maxLength": 300 },
+        "revokedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "lastActiveAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "email", "role", "deviceId", "deviceLabel", "status", "expiresAtMillis", "createdAt", "lastActiveAt"]
+    },
+    "SystemSecuritySettings": {
+      "title": "SystemSecuritySettings",
+      "description": "System-wide security configuration writable exclusively by the Super Admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "enforceSingleDeviceForRegularUsers": { "type": "boolean" },
+        "sessionTimeoutMinutes": { "type": "number" },
+        "requireReauthForSensitiveActions": { "type": "boolean" },
+        "allowTeacherApplications": { "type": "boolean" },
+        "allowOpenStudentRegistration": { "type": "boolean" },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedByEmail": { "type": "string", "maxLength": 200 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "enforceSingleDeviceForRegularUsers", "sessionTimeoutMinutes", "requireReauthForSensitiveActions", "allowTeacherApplications", "allowOpenStudentRegistration", "updatedByUid", "updatedAt"]
     }
   },
   "firestore": {
     "/users/{userId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "User role and profile records" },
-    "/admins/{adminUid}": { "schema": { "$ref": "#/entities/AdminRecord" }, "description": "Authorized Super Admin and College Admin registry" },
+    "/admins/{adminUid}": { "schema": { "$ref": "#/entities/AdminRecord" }, "description": "Authorized Super Admin and Secondary Admin registry" },
+    "/adminInvitations/{inviteId}": { "schema": { "$ref": "#/entities/AdminInvitation" }, "description": "Secondary Admin invitations issued by Super Admin" },
     "/departments/{deptId}": { "schema": { "$ref": "#/entities/Department" }, "description": "Academic departments" },
     "/classes/{classId}": { "schema": { "$ref": "#/entities/AcademicClass" }, "description": "Classes and sections" },
     "/subjects/{subjectId}": { "schema": { "$ref": "#/entities/Subject" }, "description": "Subjects linked to classes and teachers" },
     "/teachers/{teacherId}": { "schema": { "$ref": "#/entities/TeacherRecord" }, "description": "Approved and active teachers" },
+    "/teacherApplications/{applicantUid}": { "schema": { "$ref": "#/entities/TeacherApplication" }, "description": "Pending teacher verification applications" },
     "/teacherInvitations/{inviteId}": { "schema": { "$ref": "#/entities/TeacherInvitation" }, "description": "Secure teacher invitations" },
     "/studentRoster/{rosterId}": { "schema": { "$ref": "#/entities/StudentRosterEntry" }, "description": "Authorized college student roster" },
     "/students/{studentUid}": { "schema": { "$ref": "#/entities/StudentRecord" }, "description": "Student academic profiles" },
+    "/userDevices/{userUid}": { "schema": { "$ref": "#/entities/UserDevice" }, "description": "Bound device per regular user account" },
+    "/deviceLocks/{deviceId}": { "schema": { "$ref": "#/entities/DeviceLock" }, "description": "Enforces one account per registered device" },
+    "/userSessions/{sessionId}": { "schema": { "$ref": "#/entities/UserSession" }, "description": "Active and revoked login sessions" },
+    "/systemSettings/{settingId}": { "schema": { "$ref": "#/entities/SystemSecuritySettings" }, "description": "Super Admin-only platform security configuration" },
     "/studyMaterials/{materialId}": { "schema": { "$ref": "#/entities/StudyMaterial" }, "description": "Class-scoped study materials" },
     "/announcements/{announcementId}": { "schema": { "$ref": "#/entities/Announcement" }, "description": "Class-scoped announcements" },
     "/assignments/{assignmentId}": { "schema": { "$ref": "#/entities/Assignment" }, "description": "Class coursework assignments" },
